@@ -1,0 +1,57 @@
+# 명세 13-1: fmt/validate만 실행, AWS 자격증명 없음
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.16.6"
+      - run: terraform fmt -check -recursive infra
+      - run: terraform init -backend=false -input=false
+        working-directory: infra/envs/prod
+      - run: terraform validate
+        working-directory: infra/envs/prod
+
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pytest jsonschema pyyaml openapi-spec-validator
+      - run: python -m unittest discover -s lambda/ingest/tests -v
+      - run: python -m unittest discover -s tools/sgd/tests -v   # plan 금지 자원 검사(T15)
+      - run: python -m pytest -v tests/contracts                  # docs/contracts 문법, 수신 메시지 ↔ 계약
+        env:
+          PYTHONPATH: tools
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 로컬 compose
+        run: |
+          mkdir -p .sgd/local && touch .sgd/local/github-app-key.pem
+          docker compose -f compose/local/compose.yml config --quiet
+      - name: 운영 compose (빈 설정 파일로 문법만)
+        working-directory: compose/deploy
+        run: |
+          mkdir -p secrets
+          touch app.env secrets/caddy.env secrets/api.env secrets/worker.env secrets/github-app-key.pem
+          IMAGE_API=x IMAGE_WORKER=y APP_VERSION=v0.0.0 docker compose -f compose.yml config --quiet
+          bash -n deploy.sh
+      - run: docker compose -f tools/toolbox/compose.yml config --quiet
+        env:
+          SGD_AWS_DIR: /tmp/aws

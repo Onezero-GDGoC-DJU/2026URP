@@ -1,0 +1,143 @@
+# AWS 구성 전체를 로컬에 재현한다. 보통 직접 쓰지 않고 `sgd up`(대상 local)으로 실행한다.
+#
+#  사용자 ─▶ edge :8000 (CloudFront) ─┬─ /api/*, /auth/* ─▶ caddy :8088 (EC2, X-Origin-Verify 검사) ─▶ api
+#                                     └─ 그 외 ───────────▶ moto S3 web (SPA, 공개 JSON)
+#  GitHub ─▶ ingest :9000 (API GW + Lambda) ─▶ moto :4566 (S3 raw, SQS+DLQ, SSM) ─▶ worker ─▶ postgres :5432 (RDS)
+#
+# 코드는 이미지에 복사한다(바인드 마운트 없음). 코드를 바꾼 뒤 `sgd up`을 다시 실행하면 재빌드된다.
+# api/worker 이미지는 .env의 API_DOCKERFILE / WORKER_DOCKERFILE로 교체한다 (기본: 임시 stub).
+# 컨테이너 계약(포트, 환경변수, 권한)은 docs/contracts/runtime.md.
+
+name: student-github-dashboard-local
+
+x-aws-local: &aws-local
+  AWS_ENDPOINT_URL: http://moto:5000
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_REGION: ap-northeast-2
+  AWS_DEFAULT_REGION: ap-northeast-2
+
+# api와 worker 공통 (docs/contracts/runtime.md). 운영에서는 같은 이름으로 app.env + SSM 값이 들어간다.
+x-db-env: &db-env
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: dashboard
+  DB_USER: dashboard
+  DB_PASSWORD: local-db-password
+  DB_SSLMODE: disable
+  APP_VERSION: v0.0.0-local
+
+services:
+  # RDS PostgreSQL 대역
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: dashboard
+      POSTGRES_USER: dashboard
+      POSTGRES_PASSWORD: local-db-password
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dashboard -d dashboard"]
+      interval: 3s
+      retries: 20
+
+  # S3, SQS, SSM 대역 (메모리 저장: 재시작하면 비워지므로 ingest가 기동 시 다시 만든다)
+  moto:
+    image: motoserver/moto:latest
+    ports: ["4566:5000"]
+
+  # API Gateway + 수신 Lambda 대역. lambda/ingest/src/handler.py를 그대로 실행한다.
+  ingest:
+    build:
+      context: ../..
+      dockerfile: compose/local/ingest/Dockerfile
+    depends_on: [moto]
+    ports: ["9000:8080"]
+    environment:
+      <<: *aws-local
+      WEBHOOK_SECRET_PARAM: /student-github-dashboard/webhook-secret
+      RAW_BUCKET: student-github-dashboard-raw-events
+      QUEUE_URL: http://moto:5000/123456789012/student-github-dashboard-events
+      LOCAL_WEBHOOK_SECRET: local-dev-webhook-secret-not-for-production
+      LOCAL_DB_PASSWORD: local-db-password
+      LOCAL_ORIGIN_VERIFY: local-origin-verify-not-for-production
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 3s
+      retries: 30
+
+  # EC2 워커 (B). 기본은 stub: 큐를 비우고 로그만 남긴다.
+  worker:
+    build:
+      context: ${WORKER_CONTEXT:-../..}
+      dockerfile: ${WORKER_DOCKERFILE:-compose/stubs/worker/Dockerfile}
+    depends_on:
+      ingest: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+    # GITHUB_APP_ID: .sgd/local/github.env (sgd가 빈 템플릿을 만든다, 커밋 안 됨)
+    env_file:
+      - path: ../../.sgd/local/github.env
+        required: false
+    environment:
+      <<: [*aws-local, *db-env]
+      QUEUE_URL: http://moto:5000/123456789012/student-github-dashboard-events
+      RAW_BUCKET: student-github-dashboard-raw-events
+      WEB_BUCKET: student-github-dashboard-web
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github-app-key
+    # App 키는 worker에만 (명세 9장). 개발용 App의 pem을 .sgd/local/github-app-key.pem에 두면 된다.
+    secrets: [github-app-key]
+
+  # EC2 API (C). 기본은 stub: /api/health, /api/version만 응답한다. 외부 포트 없음(명세 4장: 8080 비공개).
+  api:
+    build:
+      context: ${API_CONTEXT:-../..}
+      dockerfile: ${API_DOCKERFILE:-compose/stubs/api/Dockerfile}
+    depends_on:
+      postgres: {condition: service_healthy}
+    # GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET: .sgd/local/github.env
+    env_file:
+      - path: ../../.sgd/local/github.env
+        required: false
+    # AWS 자격증명/엔드포인트 없음: 운영에서도 api는 AWS에 접근하지 못한다 (결정 0002)
+    environment:
+      <<: *db-env
+      PUBLIC_BASE_URL: http://localhost:8000
+      ADMIN_TOKEN: local-admin-token
+      SESSION_SECRET: local-session-secret-not-for-production
+
+  # EC2의 Caddy. 운영에서도 같은 Caddyfile을 쓴다(compose/caddy/).
+  caddy:
+    build: ../caddy
+    ports: ["8088:80"]
+    environment:
+      ORIGIN_VERIFY: local-origin-verify-not-for-production
+      API_UPSTREAM: ${API_UPSTREAM:-api:8080}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  # CloudFront 대역: 경로 규칙, X-Origin-Verify 헤더 추가, SPA(확장자 없는 경로) → index.html
+  edge:
+    build: ./edge
+    depends_on: [caddy, moto]
+    ports: ["8000:8000"]
+    environment:
+      <<: *aws-local
+      ORIGIN_URL: http://caddy:80
+      ORIGIN_VERIFY: local-origin-verify-not-for-production
+      WEB_BUCKET: student-github-dashboard-web
+
+  # 실제 GitHub webhook을 로컬로 받을 때만 (선택). 가입 불필요, 주소는 재시작마다 바뀐다.
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate --url http://ingest:8080
+    depends_on: [ingest]
+
+secrets:
+  # 내용은 sgd가 .sgd/local/github-app-key.pem을 읽어 환경변수로 넘긴다 (sgd는 컨테이너 안에서 호스트 Docker를 쓰므로
+  # 파일 바인드 마운트 대신 환경변수 출처를 쓴다. 컨테이너 안에서는 운영과 같이 /run/secrets/github-app-key 파일이다)
+  github-app-key:
+    environment: SGD_LOCAL_GITHUB_APP_KEY
+
+volumes:
+  pgdata:

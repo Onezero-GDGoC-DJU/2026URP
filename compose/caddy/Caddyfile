@@ -1,0 +1,13 @@
+# EC2 앞단 Caddy (명세 4장). 로컬과 운영에서 같은 파일을 쓴다.
+# CloudFront가 붙이는 X-Origin-Verify가 일치하지 않으면 403. 값은 SSM /student-github-dashboard/origin-verify.
+{
+	auto_https off
+	admin off
+}
+
+:80 {
+	@unverified not header X-Origin-Verify {$ORIGIN_VERIFY}
+	respond @unverified "forbidden" 403
+
+	reverse_proxy {$API_UPSTREAM:api:8080}
+}

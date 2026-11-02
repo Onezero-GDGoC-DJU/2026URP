@@ -1,0 +1,48 @@
+# api (C: 웹 API)
+
+OAuth 로그인, 팀/프로젝트/repo, 활동 조회, 관리자 API. 언어/프레임워크는 C가 정한다. 이 폴더에 코드와 `Dockerfile`을 두면 로컬과 AWS에 그대로 올라간다.
+
+## 먼저 읽을 것
+
+| 문서 | 내용 |
+| --- | --- |
+| [docs/contracts/openapi.yaml](../../docs/contracts/openapi.yaml) | **API 계약** (명세 8장). M1 경로는 확정, P0/P1은 초안 |
+| [docs/contracts/runtime.md](../../docs/contracts/runtime.md) | 컨테이너 계약: 포트 8080, 환경변수, 권한 |
+| [docs/contracts/db-schema.sql](../../docs/contracts/db-schema.sql) | DB 스키마 (테이블은 B의 마이그레이션이 만든다) |
+| 명세 4장(쿠키), 8장(repo 등록 검증 규칙), 9장(공개 범위) | |
+
+## 시작하기 (AWS 없이)
+
+```bash
+./sgd up              # 전체 로컬 스택. http://localhost:8000 = CloudFront 대역 (지금은 stub api)
+./sgd db contract     # B의 마이그레이션 전이라면 계약 스키마로 테이블을 만들어 개발
+```
+1. `backend/api/Dockerfile`을 만든다. 빌드 컨텍스트는 저장소 루트다 (`COPY backend/api/ /app/`). 8080에서 받는다.
+2. `compose/local/.env`에서 `API_DOCKERFILE=backend/api/Dockerfile`로 바꾼다 (이 변경도 커밋).
+3. `./sgd up` → `curl http://localhost:8000/api/health`
+4. `./sgd test` → `test_api_contract`가 skip에서 **통과**로 바뀌면 M1 API 완료.
+
+IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080으로 보낸다. IDE 실행 구성에 `.env.active`를 환경변수로 불러온다. 브라우저는 항상 `http://localhost:8000`(CloudFront 대역)으로 접속한다. 웹과 API가 같은 주소라 CORS 설정이 필요 없다.
+
+## M1 할 일 (11/5)
+
+- [ ] `GET /api/health` → 200 `{"status":"ok"}` (DB가 없어도 200)
+- [ ] `GET /api/version` → `{"version": APP_VERSION}`
+- [ ] `GET /api/installations` → `Authorization: Bearer <ADMIN_TOKEN>`이 맞을 때만, 설치와 repo 목록 (시연 기준 #6)
+
+## P0 (11/19) 주의할 것
+
+- OAuth callback: `{PUBLIC_BASE_URL}/auth/github/callback`. 로컬은 `http://localhost:8000/auth/github/callback` → 개발용 GitHub App에 등록 ([docs/runbook/github-app.md](../../docs/runbook/github-app.md))
+- 세션 쿠키 `HttpOnly; Secure; SameSite=Lax; Path=/`, Domain 없음. 사용자 토큰은 서버 세션에만 암호화 저장(TTL 8시간), 로그 금지
+- repo 등록(T9): 복귀 URL의 `installation_id`를 믿지 말고 사용자 토큰으로 `GET /user/installations`, `GET /user/installations/{id}/repositories` 확인, push 권한 이상만
+- 타 팀 프로젝트 조회는 403 (T11). 관리자 행위는 `audit_logs`
+- **App 키 없음**: api는 사용자 토큰으로만 GitHub를 호출한다. AWS 자격증명도 없다 ([결정 0002](../../docs/decisions/0002-container-credentials.md))
+- 계약에 없는 **프로젝트 생성 API**를 먼저 제안해야 한다 ([docs/contracts/README.md](../../docs/contracts/README.md) 확인 필요 항목)
+
+## 개발용 GitHub 값
+
+`.sgd/local/github.env`(sgd가 빈 템플릿을 만듦, 커밋 안 됨)에 개발용 App의 `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`을 넣고 `./sgd up`. 운영 App의 secret은 쓰지 않는다.
+
+## 배포
+
+`git tag v0.1.0 && git push origin v0.1.0` → CI가 `ghcr.io/onezero-gdgoc-dju/student-github-dashboard-api:v0.1.0`을 만든다 → A가 `sgd aws deploy --version v0.1.0`. 상세: [docs/runbook/deploy.md](../../docs/runbook/deploy.md)
