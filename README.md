@@ -14,7 +14,6 @@ GitHub ──webhook──▶ API Gateway ─▶ Lambda(서명 검증) ─▶ S3
 | --- | --- |
 | [개발 명세서 v1.0 (확정본)](docs/spec/student-github-dashboard-spec-v1.0.md) | 아키텍처, 자원 설정값, 데이터 계약, 일정, 점검조건 (**기준 문서**) |
 | [작업 지침](CONTRIBUTING.md) | 브랜치/PR 규칙, 금지 사항, 역할별 담당 디렉터리 |
-| [CLAUDE.md](CLAUDE.md) | AI 코딩 도구(Claude Code 등) 사용 시 지켜야 할 규칙 요약 |
 
 ## 일정
 
