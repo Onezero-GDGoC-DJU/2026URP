@@ -1,6 +1,6 @@
 # 작업 지침
 
-기준 문서는 [개발 명세서 v1.0](docs/spec/ECLIPES-spec-v1.0.md)이다. 이 문서와 명세가 다르면 명세가 우선이고, 명세를 바꾸려면 3인 합의 PR이 필요하다.
+기준 문서는 [개발 명세서 v1.0](docs/spec/student-github-dashboard-spec-v1.0.md)이다. 이 문서와 명세가 다르면 명세가 우선이고, 명세를 바꾸려면 3인 합의 PR이 필요하다.
 
 ## 1. 브랜치와 PR
 
@@ -27,7 +27,7 @@
 
 - `terraform apply`는 **A만** 실행한다. 다른 사람은 PR에 `plan` 결과를 붙여 리뷰를 요청한다.
 - apply 전 plan에 NAT, ALB, Route 53, 추가 EC2/RDS가 없는지 확인한다.
-- 모든 자원은 `project=eclipes` 태그 (provider `default_tags`로 자동 적용).
+- 모든 자원은 `project=student-github-dashboard` 태그 (provider `default_tags`로 자동 적용).
 - 수동 작업은 AWS 계정, GitHub App 생성, 비밀값 입력(`aws ssm put-parameter`)뿐이다.
 
 ## 4. 데이터 계약 (A·B·C 인터페이스)
