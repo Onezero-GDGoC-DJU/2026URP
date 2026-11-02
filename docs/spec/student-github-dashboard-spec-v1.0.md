@@ -1,14 +1,14 @@
-# ECLIPES 개발 명세서 v1.0 (확정본)
+# student-github-dashboard 개발 명세서 v1.0 (확정본)
 
 Nov 2, 2026 · @하늘
 
 ## 1. 개요와 확정 사항
 
-ECLIPES는 참여자가 GitHub App을 설치하면 repo 활동(commit, PR, issue)을 자동 수집해 공개/관리 대시보드로 보여주는 서비스다. **11/5(목)까지의 목표는 "App 설치 → 설치자와 repo 목록이 우리 DB에 등록"까지이며, 전 구간 월 0원으로 운영한다.**
+student-github-dashboard는 참여자가 GitHub App을 설치하면 repo 활동(commit, PR, issue)을 자동 수집해 공개/관리 대시보드로 보여주는 서비스다. **11/5(목)까지의 목표는 "App 설치 → 설치자와 repo 목록이 우리 DB에 등록"까지이며, 전 구간 월 0원으로 운영한다.**
 
 **확정(변경 시 3인 합의 필요)**
 
-- 구조는 ECLIPES 제안서(PDF) 그대로: API Gateway → Lambda → SQS(+DLQ) → EC2 워커 → RDS, 원본은 S3 보관
+- 구조는 제안서(PDF) 그대로: API Gateway → Lambda → SQS(+DLQ) → EC2 워커 → RDS, 원본은 S3 보관
 - 인증은 GitHub 로그인, 별도 회원가입 없음. 공개 화면에는 **승인된 팀명과 집계만** 노출
 - 공개용 데이터와 관리용 데이터는 분리 생성 (공개는 S3 정적 JSON)
 - 커스텀 도메인은 쓰지 않는다(무과금 원칙, 2장). 주소는 CloudFront 기본 도메인
@@ -36,7 +36,7 @@ ECLIPES는 참여자가 GitHub App을 설치하면 repo 활동(commit, PR, issue
 - [ ] 루트 계정 MFA 활성화, 일상 작업은 IAM 사용자/역할로 수행
 - [ ] AWS Budgets에 **Zero-spend 예산**(0.01 USD 초과 시 이메일)과 월 예산 알림 생성 (예산 2개까지 무료)
 - [ ] 인스턴스/DB 생성 시 "Free Tier eligible" 표시를 확인하고, 표시가 없으면 생성하지 않고 팀에 공유
-- [ ] 모든 자원에 태그 `project=eclipes` 부여 (비용 추적용)
+- [ ] 모든 자원에 태그 `project=student-github-dashboard` 부여 (비용 추적용)
 
 ### 2-2. 사용 금지 목록 (과금 위험)
 
@@ -101,14 +101,14 @@ ECLIPES는 참여자가 GitHub App을 설치하면 repo 활동(commit, PR, issue
 | RDS | PostgreSQL db.t4g.micro, gp3 20GB, 단일 AZ, 자동 백업 7일, 삭제 보호 ON | 퍼블릭 접근 OFF |
 | API Gateway | HTTP API, `POST /webhook` → Lambda | 기본 URL 사용 |
 | Lambda(수신) | 256MB, 타임아웃 5초, 로그 보관 7일 | DB 접근 없음 |
-| SQS | `eclipes-events`: 표준 큐, 가시성 타임아웃 60초, 최대 수신 5회 → DLQ `eclipes-events-dlq`, 롱 폴링 20초 |  |
-| S3 raw | `eclipes-raw-events`: 퍼블릭 차단, SSE-S3 암호화, 90일 수명주기 | 키 형식 `날짜/delivery_id.json` |
-| S3 web | `eclipes-web`: 퍼블릭 차단, CloudFront OAC로만 접근 | 정적 SPA + `data/public/*.json` |
+| SQS | `student-github-dashboard-events`: 표준 큐, 가시성 타임아웃 60초, 최대 수신 5회 → DLQ `student-github-dashboard-events-dlq`, 롱 폴링 20초 |  |
+| S3 raw | `student-github-dashboard-raw-events`: 퍼블릭 차단, SSE-S3 암호화, 90일 수명주기 | 키 형식 `날짜/delivery_id.json` |
+| S3 web | `student-github-dashboard-web`: 퍼블릭 차단, CloudFront OAC로만 접근 | 정적 SPA + `data/public/*.json` |
 | CloudFront | 기본 도메인 `xxxx.cloudfront.net` 하나로 통합 | 아래 경로 규칙 참고 |
 | SSM Parameter Store | 표준 티어 SecureString 6개 | 아래 표 참고 |
 | SNS | 이메일 구독 1개(팀 공용 주소) | 알람 수신 |
 | CloudWatch 알람 | DLQ 메시지 수 > 0, 큐 최고령 메시지 > 10분, Lambda 오류 > 0 | 3개로 제한 |
-| 이미지 | GHCR 공개 이미지 `ghcr.io/<org>/eclipes-api`, `eclipes-worker` | 태그 = `/api/version` 값 |
+| 이미지 | GHCR 공개 이미지 `ghcr.io/<org>/student-github-dashboard-api`, `student-github-dashboard-worker` | 태그 = `/api/version` 값 |
 
 **CloudFront 경로 규칙 (도메인 없이 HTTPS 단일 주소를 쓰기 위함)**
 
@@ -125,13 +125,13 @@ ECLIPES는 참여자가 GitHub App을 설치하면 repo 활동(commit, PR, issue
 
 | 이름 | 읽을 수 있는 주체 |
 | --- | --- |
-| `/eclipes/webhook-secret` | Lambda |
-| `/eclipes/github-app-key` | 워커 컨테이너만 |
-| `/eclipes/github-client-secret` | API 컨테이너 |
-| `/eclipes/session-secret` | API 컨테이너 |
-| `/eclipes/db-password` | API, 워커 |
+| `/student-github-dashboard/webhook-secret` | Lambda |
+| `/student-github-dashboard/github-app-key` | 워커 컨테이너만 |
+| `/student-github-dashboard/github-client-secret` | API 컨테이너 |
+| `/student-github-dashboard/session-secret` | API 컨테이너 |
+| `/student-github-dashboard/db-password` | API, 워커 |
 
-- `X-Origin-Verify` 값은 여섯 번째 비밀값 \`/eclipes/origin-verify\`로 SSM에 저장하고(읽는 주체: EC2 역할), CloudFront 오리진 헤더와 같은 값을 Compose 기동 시 Caddy에 주입한다.
+- `X-Origin-Verify` 값은 여섯 번째 비밀값 \`/student-github-dashboard/origin-verify\`로 SSM에 저장하고(읽는 주체: EC2 역할), CloudFront 오리진 헤더와 같은 값을 Compose 기동 시 Caddy에 주입한다.
 
 ## 5. GitHub App 설정
 
@@ -144,10 +144,10 @@ ECLIPES는 참여자가 GitHub App을 설치하면 repo 활동(commit, PR, issue
 | 권한 (모두 Read-only) | Metadata, Contents, Pull requests, Issues |
 | 구독 이벤트 | push, pull\_request, issues (installation 계열은 기본 수신) |
 | Webhook URL | API Gateway 기본 주소 `.../webhook` |
-| Webhook secret | 랜덤 32바이트 이상 → SSM `/eclipes/webhook-secret` |
+| Webhook secret | 랜덤 32바이트 이상 → SSM `/student-github-dashboard/webhook-secret` |
 | 사용자 인증(OAuth) | P0에서 사용. 지금 활성화하고 callback은 `https://<CloudFront 도메인>/auth/github/callback`으로 나중에 수정 |
 | Setup URL | 안내 페이지(설치 완료 안내). "설치 중 사용자 인증 요청" 옵션은 로그인 구현 후 ON |
-| App 키(.pem) | 생성 후 SSM `/eclipes/github-app-key`에만 저장, repo 커밋/메신저 공유 금지 |
+| App 키(.pem) | 생성 후 SSM `/student-github-dashboard/github-app-key`에만 저장, repo 커밋/메신저 공유 금지 |
 | 설치 링크 | `https://github.com/apps/<app-slug>/installations/new` |
 
 - CloudFront 도메인은 배포 후에야 정해지므로, OAuth callback과 Setup URL은 **수정 가능한 값**이다. 수정해도 기존 설치자의 재승인은 필요 없다.
@@ -397,11 +397,11 @@ docs/{contracts,runbook,decisions}/
 | 항목 | 결정 | 이유 |
 | --- | --- | --- |
 | 도구 | Terraform 1.10 이상 (AWS provider 버전 고정) | 초보자 자료가 많고 AWS 외 인수인계도 쉬움. OpenTofu로 교체 가능 |
-| state | S3 원격 백엔드(`use_lockfile = true`), 별도 버킷 `eclipes-tfstate`, 버저닝 ON, 퍼블릭 차단 | DynamoDB 락 테이블을 쓰면 자원이 늘어 제외 |
+| state | S3 원격 백엔드(`use_lockfile = true`), 별도 버킷 `student-github-dashboard-tfstate`, 버저닝 ON, 퍼블릭 차단 | DynamoDB 락 테이블을 쓰면 자원이 늘어 제외 |
 | state 버킷 생성 | `infra/bootstrap/create-state-bucket.sh` (CLI 1회, 코드로 기록) | 닭과 달걀 문제 해결 |
 | 실행 주체 | **A만 `apply`**, 나머지는 PR의 `plan` 결과를 리뷰 | 장기 키 확산 방지, 실수로 인한 과금 방지 |
 | CI | GitHub Actions에서 `fmt`, `validate`만 실행(AWS 자격증명 없음) | 비공개 repo는 월 2,000분 무료이고 이 작업은 1분 미만 |
-| 태그 | provider `default_tags`로 `project=eclipes` 일괄 적용 | 비용 추적 |
+| 태그 | provider `default_tags`로 `project=student-github-dashboard` 일괄 적용 | 비용 추적 |
 
 ### 13-2. 디렉터리와 모듈
 
@@ -421,7 +421,7 @@ infra/
 
 - 환경은 `prod` 하나만 둔다. 환경을 늘리면 EC2/RDS가 2배가 되어 무료 범위를 넘는다.
 - Lambda 코드는 `lambda/ingest/`를 `archive_file`로 압축해 배포한다.
-- 배포 번들(`compose.yml`, `.env` 템플릿)은 `s3://eclipes-raw-events/deploy/`에 올리고 EC2가 기동 시 받아 실행한다(EC2 역할은 이미 raw 버킷 읽기 허용).
+- 배포 번들(`compose.yml`, `.env` 템플릿)은 `s3://student-github-dashboard-raw-events/deploy/`에 올리고 EC2가 기동 시 받아 실행한다(EC2 역할은 이미 raw 버킷 읽기 허용).
 
 ### 13-3. 코드로 만들지 않는 것 (수동 항목)
 
