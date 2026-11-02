@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Onezero-GDGoC-DJU/2026URP/docs/contracts/sqs-message.schema.json",
+  "title": "SQS 이벤트 메시지 (명세 7-1, schema_version 1)",
+  "description": "수신 Lambda(또는 reconcile/backfill)가 student-github-dashboard-events 큐에 넣는 메시지. 본문 대신 S3 raw 포인터만 담는다. 워커는 모르는 필드를 무시하고, schema_version이 다르면 처리하지 않고 로그를 남긴다.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "source",
+    "delivery_id",
+    "event",
+    "s3_key",
+    "received_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "source": {
+      "enum": [
+        "webhook",
+        "reconcile",
+        "backfill"
+      ]
+    },
+    "delivery_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]{1,64}$",
+      "description": "X-GitHub-Delivery 값(GitHub는 UUID). 멱등 처리의 키 (processed_deliveries.delivery_id)"
+    },
+    "event": {
+      "enum": [
+        "installation",
+        "installation_repositories",
+        "push",
+        "pull_request",
+        "issues"
+      ],
+      "description": "X-GitHub-Event 값. 수신 Lambda는 이 다섯 가지만 큐에 넣고, 그 외 이벤트(ping 등)는 저장하지 않고 200으로 응답한다. 워커는 M1에서 push/pull_request/issues를 IGNORED로 기록한다."
+    },
+    "s3_key": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}/[^/]+\\.json$",
+      "description": "RAW_BUCKET 안의 원본 payload 키. 형식 YYYY-MM-DD/<delivery_id>.json"
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "수신 시각 (UTC, 예: 2026-11-02T01:23:45Z)"
+    }
+  },
+  "examples": [
+    {
+      "schema_version": 1,
+      "source": "webhook",
+      "delivery_id": "72d3162e-cc78-11e3-81ab-4c9367dc0958",
+      "event": "installation",
+      "s3_key": "2026-11-02/72d3162e-cc78-11e3-81ab-4c9367dc0958.json",
+      "received_at": "2026-11-02T01:23:45Z"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Onezero-GDGoC-DJU/2026URP/docs/contracts/public/summary.schema.json",
+  "title": "공개 요약 data/public/summary.json (명세 7-3, P1)",
+  "description": "집계 숫자만 담는다. 로그인 ID, repo 이름, 커밋 제목, 이메일 금지(T8). private repo는 합계에만 반영. 허용 필드 외에는 넣을 수 없다(additionalProperties false).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "generated_at", "approved_teams", "linked_repos", "participants", "totals"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "approved_teams": { "type": "integer", "minimum": 0, "description": "status=APPROVED 팀 수" },
+    "linked_repos": { "type": "integer", "minimum": 0, "description": "status=LINKED repo 수 (private 포함, 합계로만)" },
+    "participants": { "type": "integer", "minimum": 0, "description": "승인된 팀의 구성원 수" },
+    "totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commits", "prs", "issues"],
+      "properties": {
+        "commits": { "type": "integer", "minimum": 0 },
+        "prs": { "type": "integer", "minimum": 0 },
+        "issues": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

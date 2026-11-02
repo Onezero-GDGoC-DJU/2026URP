@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Onezero-GDGoC-DJU/2026URP/docs/contracts/public/teams.schema.json",
+  "title": "팀별 주간 활동량 data/public/teams.json (명세 7-3, P1)",
+  "description": "status=APPROVED 팀만. 팀별 수치는 주 단위로만 공개한다(9장: 팀 수가 적어 개별 팀이 특정될 수 있음). 팀 id, 구성원, repo 정보는 넣지 않는다.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "generated_at", "teams"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "teams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "weekly"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 30,
+            "pattern": "^[0-9A-Za-z가-힣 _.-]+$",
+            "description": "승인된 팀명. 길이/문자 규칙은 C가 팀 생성 API에서 같은 규칙으로 검사한다 (초안, 11/19 확정)"
+          },
+          "weekly": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["week_start", "commits", "prs", "issues"],
+              "properties": {
+                "week_start": { "type": "string", "format": "date" },
+                "commits": { "type": "integer", "minimum": 0 },
+                "prs": { "type": "integer", "minimum": 0 },
+                "issues": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

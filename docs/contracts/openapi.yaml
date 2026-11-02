@@ -1,0 +1,631 @@
+openapi: 3.1.0
+info:
+  title: student-github-dashboard API
+  version: 1.0.0-draft
+  description: |
+    명세 8장을 옮긴 API 계약. 구현은 C(backend/api), 화면은 C(web). 모든 경로는 CloudFront 한 주소 아래
+    `/api/*`, `/auth/*`이고 웹과 같은 도메인이라 CORS를 쓰지 않는다.
+
+    - **M1 경로**(health, version, installations)는 확정. P0/P1 경로의 요청/응답 모양은 초안이며 C가 구현하면서 확정한다.
+      확정·변경은 3인 승인 PR(docs/contracts/ 규칙).
+    - 각 경로의 `x-stage`는 명세 우선순위(M1, P0, P1).
+    - 세션: 쿠키 `session` (`HttpOnly; Secure; SameSite=Lax; Path=/`, Domain 없음 = Host-only), 서버 세션 TTL 8시간 이내.
+    - CSRF: 상태를 바꾸는 요청(POST/PATCH/DELETE)은 `X-CSRF-Token` 헤더 필수. 값은 `GET /api/me`의 `csrf_token`.
+    - 오류 응답은 모두 `Error` 형식. 401 = 로그인 필요, 403 = 권한 없음(T9, T11), 404 = 없음.
+    - 응답에 커밋 이메일, 코드, diff를 넣지 않는다(9장).
+  license:
+    name: private
+servers:
+  - url: http://localhost:8000
+    description: 로컬 (sgd up, CloudFront 대역)
+  - url: https://{cloudfront}
+    description: 운영 (terraform output web_url)
+    variables:
+      cloudfront:
+        default: xxxx.cloudfront.net
+
+tags:
+  - name: ops
+  - name: auth
+  - name: teams
+  - name: installations
+  - name: projects
+  - name: admin
+
+paths:
+  /api/health:
+    get:
+      tags: [ops]
+      x-stage: M1
+      summary: 헬스체크 (DB 연결 실패여도 프로세스가 살아 있으면 200, 상세는 body)
+      security: []
+      responses:
+        "200":
+          description: 정상
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ok] }
+                  db: { type: string, enum: [ok, error], description: "선택. DB 연결 상태" }
+
+  /api/version:
+    get:
+      tags: [ops]
+      x-stage: M1
+      summary: 배포 버전. 환경변수 APP_VERSION 값을 그대로 돌려준다 (T4, 이미지 태그와 같음)
+      security: []
+      responses:
+        "200":
+          description: 버전
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version: { type: string, examples: [v0.1.0] }
+
+  /api/installations:
+    get:
+      tags: [installations]
+      x-stage: M1
+      summary: 설치 목록 (시연 기준 #6). M1은 임시 관리자 토큰, P0에서 ADMIN 로그인으로 교체
+      security:
+        - adminToken: []
+        - session: []
+      parameters:
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/InstallationStatus" }
+      responses:
+        "200":
+          description: 설치와 repo 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/InstallationWithRepos" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /auth/github/login:
+    get:
+      tags: [auth]
+      x-stage: P0
+      summary: GitHub OAuth 시작. state를 세션에 저장하고 GitHub authorize로 302
+      security: []
+      parameters:
+        - name: next
+          in: query
+          description: 로그인 후 돌아갈 SPA 경로. 같은 사이트 상대경로(`/`로 시작)만 허용
+          schema: { type: string }
+      responses:
+        "302": { description: "https://github.com/login/oauth/authorize?... 로 이동" }
+
+  /auth/github/callback:
+    get:
+      tags: [auth]
+      x-stage: P0
+      summary: OAuth callback. state 검증(CSRF) 후 사용자 upsert, 세션 쿠키 발급, SPA로 302
+      description: |
+        GitHub App의 Callback URL = `https://<CloudFront 도메인>/auth/github/callback` (로컬: `http://localhost:8000/auth/github/callback`).
+        사용자 토큰은 서버 세션에만 암호화 저장(TTL 8시간 이내), 로그 금지.
+      security: []
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string } }
+        - { name: state, in: query, required: true, schema: { type: string } }
+      responses:
+        "302": { description: "next 또는 / 로 이동" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      x-stage: P0
+      summary: 로그아웃 (세션 삭제)
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Csrf" }]
+      responses:
+        "204": { description: 완료 }
+
+  /api/me:
+    get:
+      tags: [auth]
+      x-stage: P0
+      summary: 현재 사용자, 소속 팀, CSRF 토큰
+      security: [{ session: [] }]
+      responses:
+        "200":
+          description: 로그인 상태
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, teams, csrf_token]
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  teams:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: "#/components/schemas/TeamSummary" }
+                        - type: object
+                          properties:
+                            my_role: { $ref: "#/components/schemas/TeamRole" }
+                  csrf_token: { type: string }
+                  consent_required: { type: boolean, description: "수집/공개 범위 안내 동의 전이면 true" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/teams:
+    post:
+      tags: [teams]
+      x-stage: P0
+      summary: 팀 생성. 만든 사람이 LEADER, 상태 PENDING(관리자 승인 전 비공개)
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Csrf" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { $ref: "#/components/schemas/TeamName" }
+      responses:
+        "201":
+          description: 생성됨
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Team" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { description: 같은 이름 존재, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /api/teams/{id}:
+    get:
+      tags: [teams]
+      x-stage: P0
+      summary: 팀 상세 (구성원, 프로젝트). 팀원, PROFESSOR, ADMIN만
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: 팀
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Team" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/installations/mine:
+    get:
+      tags: [installations]
+      x-stage: P0
+      summary: 로그인 사용자가 접근 가능한 설치 목록
+      description: 사용자 토큰으로 `GET /user/installations`를 호출한 결과와 DB(installations)의 교집합. 복귀 URL의 installation_id는 신뢰하지 않는다(8장).
+      security: [{ session: [] }]
+      responses:
+        "200":
+          description: 설치 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Installation" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/installations/{id}/repos:
+    get:
+      tags: [installations]
+      x-stage: P0
+      summary: 설치에서 등록 가능한 repo 목록
+      description: 사용자 토큰으로 `GET /user/installations/{id}/repositories` 결과에 한정. push 권한 이상인 repo만 `registrable=true`.
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: repo 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: "#/components/schemas/Repo" }
+                        - type: object
+                          required: [registrable]
+                          properties:
+                            registrable: { type: boolean }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/projects/{id}/repos:
+    post:
+      tags: [projects]
+      x-stage: P0
+      summary: 프로젝트에 repo 등록 (팀 LEADER). 다른 사람의 설치면 403, 저장 안 함 (T9)
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/Csrf" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [installation_id, repo_id]
+              properties:
+                installation_id: { type: integer, format: int64 }
+                repo_id: { type: integer, format: int64 }
+      responses:
+        "201":
+          description: 등록됨
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Repo" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: 이미 다른 프로젝트에 연결된 repo, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /api/projects/{id}/repos/{repoId}:
+    delete:
+      tags: [projects]
+      x-stage: P0
+      summary: 프로젝트에서 repo 해제 (팀 LEADER)
+      security: [{ session: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { $ref: "#/components/parameters/Csrf" }
+        - { name: repoId, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "204": { description: 해제됨 }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/projects/{id}/activities:
+    get:
+      tags: [projects]
+      x-stage: P0
+      summary: 프로젝트 활동 목록 (팀원, PROFESSOR, ADMIN). 타 팀 학생은 403 (T11)
+      security: [{ session: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: kind, in: query, schema: { $ref: "#/components/schemas/ActivityKind" } }
+        - { name: actor, in: query, description: actor_login, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: 최신순
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Activity" }
+                  next_cursor: { type: [string, "null"] }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/projects/{id}/stats:
+    get:
+      tags: [projects]
+      x-stage: P0
+      summary: 프로젝트 집계 (주 단위, 구성원별)
+      security: [{ session: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        "200":
+          description: 집계
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [totals, weekly, by_actor]
+                properties:
+                  totals: { $ref: "#/components/schemas/Counts" }
+                  weekly:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: "#/components/schemas/Counts" }
+                        - type: object
+                          required: [week_start]
+                          properties:
+                            week_start: { type: string, format: date }
+                  by_actor:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: "#/components/schemas/Counts" }
+                        - type: object
+                          required: [actor_login]
+                          properties:
+                            actor_login: { type: string }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/teams/{id}/invites:
+    post:
+      tags: [teams]
+      x-stage: P1
+      summary: 팀 초대 링크 생성 (LEADER)
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/Csrf" }]
+      responses:
+        "201":
+          description: 초대 토큰
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expires_at]
+                properties:
+                  token: { type: string }
+                  expires_at: { type: string, format: date-time }
+
+  /api/invites/{token}/accept:
+    post:
+      tags: [teams]
+      x-stage: P1
+      summary: 초대 수락 (MEMBER로 가입)
+      security: [{ session: [] }]
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { $ref: "#/components/parameters/Csrf" }
+      responses:
+        "200":
+          description: 가입된 팀
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamSummary" }
+
+  /api/admin/overview:
+    get:
+      tags: [admin]
+      x-stage: P1
+      summary: 전체 현황 (ADMIN, PROFESSOR)
+      security: [{ session: [] }]
+      responses:
+        "200": { description: 현황, content: { application/json: { schema: { type: object } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/admin/teams/{id}:
+    patch:
+      tags: [admin]
+      x-stage: P1
+      summary: 팀명 승인/거절 (ADMIN). audit_logs 기록
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/Csrf" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [APPROVED, REJECTED] }
+      responses:
+        "200": { description: 변경됨, content: { application/json: { schema: { $ref: "#/components/schemas/Team" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/admin/inactive:
+    get:
+      tags: [admin]
+      x-stage: P1
+      summary: N일 무활동 프로젝트 (ADMIN, PROFESSOR)
+      security: [{ session: [] }]
+      parameters:
+        - { name: days, in: query, schema: { type: integer, minimum: 1, default: 7 } }
+      responses:
+        "200": { description: 목록, content: { application/json: { schema: { type: object } } } }
+
+  /api/admin/pipeline:
+    get:
+      tags: [admin]
+      x-stage: P1
+      summary: 파이프라인 상태 (ADMIN)
+      description: |
+        API 컨테이너는 AWS 자격증명이 없다(docs/decisions/0002). 큐/DLQ 수치는 워커가 주기적으로 DB에 기록한 값을 읽는다.
+        최근 processed_deliveries(상태별 건수, 마지막 처리 시각)는 DB에서 바로 계산한다.
+      security: [{ session: [] }]
+      responses:
+        "200": { description: 상태, content: { application/json: { schema: { type: object } } } }
+
+  /api/admin/reconcile:
+    post:
+      tags: [admin]
+      x-stage: P1
+      summary: reconcile 요청 (ADMIN). API는 요청만 DB에 기록하고 실행은 워커가 한다 (0002)
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Csrf" }]
+      responses:
+        "202": { description: 접수 }
+
+  /api/admin/audit:
+    get:
+      tags: [admin]
+      x-stage: P1
+      summary: 감사 로그 (ADMIN)
+      security: [{ session: [] }]
+      responses:
+        "200": { description: 목록, content: { application/json: { schema: { type: object } } } }
+
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: session
+    adminToken:
+      type: http
+      scheme: bearer
+      description: "M1 임시 관리자 토큰. `Authorization: Bearer <ADMIN_TOKEN 환경변수>`. 운영 값은 SSM /student-github-dashboard/admin-token"
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    Csrf:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: 잘못된 요청
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthorized:
+      description: 로그인(또는 관리자 토큰) 필요
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Forbidden:
+      description: 권한 없음
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: 없음
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, description: "기계용 코드 (예: unauthorized, forbidden, not_found, invalid_team_name)" }
+        message: { type: string, description: 사람용 설명 }
+
+    InstallationStatus: { type: string, enum: [ACTIVE, SUSPENDED, REMOVED] }
+    RepoStatus: { type: string, enum: [LINKED, UNLINKED] }
+    ActivityKind: { type: string, enum: [COMMIT, PR, ISSUE] }
+    Role: { type: string, enum: [ADMIN, PROFESSOR, STUDENT] }
+    TeamRole: { type: string, enum: [LEADER, MEMBER] }
+    TeamStatus: { type: string, enum: [PENDING, APPROVED, REJECTED] }
+    TeamName:
+      type: string
+      minLength: 2
+      maxLength: 30
+      pattern: "^[0-9A-Za-z가-힣 _.-]+$"
+      description: 공개 JSON(teams.schema.json)과 같은 규칙. 금칙어 검사는 서버에서 추가로 한다
+
+    Installation:
+      type: object
+      required: [installation_id, account_login, account_type, repo_selection, status, installed_at]
+      properties:
+        installation_id: { type: integer, format: int64 }
+        account_login: { type: string }
+        account_type: { type: string, enum: [User, Organization] }
+        repo_selection: { type: string, enum: [all, selected] }
+        status: { $ref: "#/components/schemas/InstallationStatus" }
+        installed_at: { type: string, format: date-time }
+        removed_at: { type: [string, "null"], format: date-time }
+
+    InstallationWithRepos:
+      allOf:
+        - { $ref: "#/components/schemas/Installation" }
+        - type: object
+          required: [repos]
+          properties:
+            repos:
+              type: array
+              items: { $ref: "#/components/schemas/Repo" }
+
+    Repo:
+      type: object
+      required: [repo_id, full_name, is_private, status]
+      properties:
+        repo_id: { type: integer, format: int64 }
+        installation_id: { type: integer, format: int64 }
+        full_name: { type: string }
+        is_private: { type: boolean }
+        status: { $ref: "#/components/schemas/RepoStatus" }
+        project_id: { type: [integer, "null"], format: int64 }
+        last_synced_at: { type: [string, "null"], format: date-time }
+
+    User:
+      type: object
+      required: [id, github_id, login, role]
+      properties:
+        id: { type: integer, format: int64 }
+        github_id: { type: integer, format: int64 }
+        login: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+
+    TeamSummary:
+      type: object
+      required: [id, name, status]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        status: { $ref: "#/components/schemas/TeamStatus" }
+
+    Team:
+      allOf:
+        - { $ref: "#/components/schemas/TeamSummary" }
+        - type: object
+          properties:
+            members:
+              type: array
+              items:
+                type: object
+                required: [user_id, login, role]
+                properties:
+                  user_id: { type: integer, format: int64 }
+                  login: { type: string }
+                  role: { $ref: "#/components/schemas/TeamRole" }
+            projects:
+              type: array
+              items: { $ref: "#/components/schemas/Project" }
+
+    Project:
+      type: object
+      required: [id, team_id, title, status]
+      properties:
+        id: { type: integer, format: int64 }
+        team_id: { type: integer, format: int64 }
+        title: { type: string }
+        status: { type: string }
+        starts_on: { type: [string, "null"], format: date }
+        ends_on: { type: [string, "null"], format: date }
+
+    Activity:
+      type: object
+      required: [id, repo_id, kind, ref, occurred_at]
+      properties:
+        id: { type: integer, format: int64 }
+        repo_id: { type: integer, format: int64 }
+        kind: { $ref: "#/components/schemas/ActivityKind" }
+        ref: { type: string, description: "COMMIT: SHA, PR/ISSUE: 번호" }
+        actor_github_id: { type: [integer, "null"], format: int64 }
+        actor_login: { type: [string, "null"] }
+        title: { type: [string, "null"], description: 커밋은 메시지 첫 줄 }
+        state: { type: [string, "null"] }
+        occurred_at: { type: string, format: date-time }
+        url: { type: [string, "null"] }
+
+    Counts:
+      type: object
+      required: [commits, prs, issues]
+      properties:
+        commits: { type: integer, minimum: 0 }
+        prs: { type: integer, minimum: 0 }
+        issues: { type: integer, minimum: 0 }
