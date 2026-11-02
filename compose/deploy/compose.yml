@@ -1,0 +1,59 @@
+# 운영(EC2) compose. 직접 실행하지 않는다: Terraform이 S3 deploy/에 올리고 EC2의 deploy.sh가 실행한다.
+# 로컬 compose(compose/local/)와 서비스 이름, 포트, 환경변수 이름이 같다. 다른 점은 이미지(GHCR)와 값의 출처뿐이다.
+#
+#   app.env            비밀 아닌 설정 (Terraform 생성: QUEUE_URL, DB_HOST, APP_VERSION 등)
+#   secrets/*.env      SSM에서 읽은 비밀값 (deploy.sh가 기동 때 생성, 디스크에만 존재)
+#   secrets/github-app-key.pem  → worker에만 /run/secrets/github-app-key 로 마운트 (명세 9장)
+#
+# 네트워크를 api/worker로 나눈 이유: deploy.sh가 api 대역(172.30.1.0/24)에서 IMDS(169.254.169.254)로 가는 요청을 막아
+# api 컨테이너는 EC2 역할 자격증명(=SSM App 키 읽기 권한)을 얻을 수 없다 (결정 0002).
+
+name: sgd
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro"]
+    env_file: [secrets/caddy.env]
+    environment:
+      API_UPSTREAM: api:8080
+    # ORIGIN_VERIFY가 비면 헤더 검사가 무력화되므로 기동하지 않는다 (compose/caddy/Dockerfile과 같은 검사)
+    entrypoint: ["sh", "-c", "[ -n \"$$ORIGIN_VERIFY\" ] || { echo 'ORIGIN_VERIFY not set' >&2; exit 1; }; exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"]
+    networks: [api]
+    logging: *logging
+
+  api:
+    image: ${IMAGE_API}:${APP_VERSION}
+    restart: unless-stopped
+    env_file: [app.env, secrets/api.env]
+    networks: [api]
+    logging: *logging
+
+  worker:
+    image: ${IMAGE_WORKER}:${APP_VERSION}
+    restart: unless-stopped
+    env_file: [app.env, secrets/worker.env]
+    environment:
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github-app-key
+    secrets: [github-app-key]
+    networks: [worker]
+    stop_grace_period: 30s
+    logging: *logging
+
+secrets:
+  github-app-key:
+    file: ./secrets/github-app-key.pem
+
+networks:
+  api:
+    ipam:
+      config: [{ subnet: 172.30.1.0/24 }]
+  worker:
+    ipam:
+      config: [{ subnet: 172.30.2.0/24 }]
