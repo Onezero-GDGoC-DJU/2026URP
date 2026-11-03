@@ -1,0 +1,34 @@
+name: worker
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'codex/backend-*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: worker_test
+          POSTGRES_USER: worker
+          POSTGRES_PASSWORD: worker-test-only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd 'pg_isready -U worker -d worker_test'
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r backend/worker/requirements.txt pytest
+      - run: python -m pytest -v backend/worker/tests
+        env:
+          WORKER_TEST_DB_DSN: postgresql://worker:worker-test-only@localhost:5432/worker_test
+      - run: docker build -f backend/worker/Dockerfile -t eclipes-worker:test .

@@ -67,7 +67,7 @@ services:
       interval: 3s
       retries: 30
 
-  # EC2 워커 (B). 기본은 stub: 큐를 비우고 로그만 남긴다.
+  # EC2 워커 (B). .env에서 실제 M1 worker Dockerfile을 선택한다.
   worker:
     build:
       context: ${WORKER_CONTEXT:-../..}

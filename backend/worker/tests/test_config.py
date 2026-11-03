@@ -1,0 +1,27 @@
+import boto3
+import pytest
+
+from backend.worker.config import Settings
+
+
+def test_runtime_region_and_credentials_are_not_hardcoded(monkeypatch):
+    values = {'DB_HOST': 'db-host', 'DB_PORT': '5432', 'DB_NAME': 'db', 'DB_USER': 'user',
+              'DB_PASSWORD': 'do-not-log-this', 'DB_SSLMODE': 'require',
+              'QUEUE_URL': 'queue', 'RAW_BUCKET': 'bucket', 'AWS_REGION': 'eu-west-1',
+              'AWS_ACCESS_KEY_ID': 'test', 'AWS_SECRET_ACCESS_KEY': 'test'}
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv('AWS_DEFAULT_REGION', raising=False)
+    settings = Settings.from_env()
+    client = boto3.Session(region_name=settings.region).client('sqs')
+    assert client.meta.region_name == 'eu-west-1'
+    assert settings.db['sslmode'] == 'require'
+    assert values['DB_PASSWORD'] not in repr(settings)
+
+
+def test_missing_configuration_error_never_includes_values(monkeypatch):
+    monkeypatch.delenv('DB_HOST', raising=False)
+    monkeypatch.setenv('DB_PASSWORD', 'secret-value')
+    with pytest.raises(ValueError, match='DB_HOST') as error:
+        Settings.from_env()
+    assert 'secret-value' not in str(error.value)
