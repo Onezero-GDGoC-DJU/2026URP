@@ -16,7 +16,7 @@
 | --- | --- |
 | GitHub App name | `student-github-dashboard` (전 세계에서 고유해야 함. 이미 있으면 접미사. 이름이 설치 링크의 slug가 됨) |
 | Homepage URL | 지금: `https://github.com/Onezero-GDGoC-DJU` → CloudFront 생성 후 `sgd aws show github`의 Homepage URL |
-| Callback URL | 지금: `http://localhost:8000/auth/github/callback` → CloudFront 생성 후 `https://<CloudFront>/auth/github/callback` **추가** (여러 개 등록 가능) |
+| Callback URL | CloudFront 생성 후 `https://<CloudFront>/auth/github/callback` 하나만 둔다 (11/3 적용). 로컬 로그인 개발은 아래 개인 개발용 App 사용 |
 | Expire user authorization tokens | ✔ (기본값 유지. 사용자 토큰 8시간 만료, 명세 8장) |
 | Request user authorization (OAuth) during installation | ☐ (로그인 구현 후 ON, 명세 5장) |
 | Enable Device Flow | ☐ |
