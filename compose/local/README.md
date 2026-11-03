@@ -21,6 +21,7 @@ sgd up --dev-api            api는 컨테이너 대신 내 PC(IDE, 8080)의 것�
 sgd status                  상태
 sgd test [unit|e2e|all]     테스트. -k 이름으로 골라 실행
 sgd send <fixture>          샘플 이벤트 전송 (--bad-signature, --delivery <id>)
+sgd check m1                M1 시연 기준(명세 6-2) 점검 + 증빙 표 (--installation <id>: 실제 설치 확인)
 sgd logs [서비스] [-f]       로컬 로그 (ingest, worker, api, caddy, edge, moto, postgres)
 sgd down [-v]               로컬 종료 (-v: DB 데이터 삭제)
 sgd web deploy [폴더]        SPA 빌드(기본 web/dist)를 S3 web에 올림 → http://localhost:8000

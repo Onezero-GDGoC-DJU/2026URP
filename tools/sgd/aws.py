@@ -400,32 +400,59 @@ def deploy(version=None, auto_yes=False):
         tf_init(state_bucket_name(ident["Account"]))
         plan_and_apply(auto_yes)
 
+    title("배포 실행 (EC2)")
+    try:
+        out = run_on_app(["/usr/local/bin/sgd-deploy"], comment="sgd aws deploy", timeout=900)
+    except Abort as e:
+        raise Abort(f"{e}\n  Session Manager로 접속해 'journalctl -u sgd-deploy' 확인")
+    for line in out.splitlines():
+        info(line)
+    ok("배포 완료 → 'sgd test e2e'로 확인")
+
+
+def run_on_app(commands, comment, timeout=300):
+    """EC2에서 SSM Run Command(AWS-RunShellScript)로 실행하고 표준출력을 돌려준다. 실패하면 Abort.
+    SSH 없이 동작한다 (EC2 역할의 SSM 에이전트 권한만 사용)."""
     inst = _app_instance()
     if not inst or inst["State"]["Name"] != "running":
         raise Abort("실행 중인 EC2가 없음 → 'sgd up'(대상 aws)")
     iid = inst["InstanceId"]
-    title(f"배포 실행 ({iid})")
     ssm = _session().client("ssm")
     cmd = ssm.send_command(
         InstanceIds=[iid], DocumentName="AWS-RunShellScript",
-        Comment="sgd aws deploy", TimeoutSeconds=900,
-        Parameters={"commands": ["/usr/local/bin/sgd-deploy"]},
+        Comment=comment, TimeoutSeconds=timeout,
+        Parameters={"commands": list(commands)},
     )["Command"]["CommandId"]
-    deadline = time.time() + 900
+    deadline = time.time() + timeout + 30
     while time.time() < deadline:
-        time.sleep(5)
+        time.sleep(3)
         try:
             inv = ssm.get_command_invocation(CommandId=cmd, InstanceId=iid)
         except ssm.exceptions.InvocationDoesNotExist:
             continue
         if inv["Status"] in ("Pending", "InProgress", "Delayed"):
             continue
-        for line in (inv.get("StandardOutputContent") or "").splitlines():
-            info(line)
         if inv["Status"] != "Success":
-            for line in (inv.get("StandardErrorContent") or "").splitlines()[-20:]:
-                fail(line)
-            raise Abort(f"배포 실패 ({inv['Status']}). Session Manager로 접속해 'journalctl -u sgd-deploy' 확인")
-        ok("배포 완료 → 'sgd test e2e'로 확인")
-        return
-    raise Abort("배포가 15분 안에 끝나지 않음")
+            err = "\n".join((inv.get("StandardErrorContent") or "").splitlines()[-20:])
+            raise Abort(f"EC2 명령 실패 ({inv['Status']}, {iid}): {comment}\n{err}")
+        return inv.get("StandardOutputContent") or ""
+    raise Abort(f"EC2 명령이 {timeout}초 안에 끝나지 않음: {comment}")
+
+
+# RDS는 VPC 내부라 PC에서 직접 접속할 수 없다. EC2에서 일회용 psql 컨테이너로 조회한다.
+# 접속 정보는 EC2의 app.env(DB_HOST 등)와 secrets/worker.env(DB_PASSWORD)를 그대로 쓰고, 화면에 출력하지 않는다.
+_PSQL = (
+    "docker run --rm -i --env-file /opt/sgd/app.env --env-file /opt/sgd/secrets/worker.env postgres:17-alpine "
+    "sh -c 'PGPASSWORD=\"$DB_PASSWORD\" exec psql \"host=$DB_HOST port=$DB_PORT dbname=$DB_NAME "
+    "user=$DB_USER sslmode=require\" -v ON_ERROR_STOP=1 -X -q -At -F \"|\"'"
+)
+
+
+def rds_query(sql):
+    """SQL 결과를 [(문자열, ...)]로 돌려준다 (NULL은 ''). 값에 '|'나 줄바꿈이 없는 조회(숫자, 상태, 로그인)에만 쓴다.
+    SQL은 base64로 넘겨 EC2 셸이 해석하지 않는다. 그래도 sql에 외부 입력을 그대로 넣지 말 것."""
+    import base64
+
+    encoded = base64.b64encode(sql.encode()).decode()
+    out = run_on_app([f"echo {encoded} | base64 -d | {_PSQL}"], comment="sgd rds query", timeout=180)
+    return [tuple(line.split("|")) for line in out.splitlines() if line.strip()]
