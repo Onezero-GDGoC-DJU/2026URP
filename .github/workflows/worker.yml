@@ -11,24 +11,62 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_DB: worker_test
-          POSTGRES_USER: worker
-          POSTGRES_PASSWORD: worker-test-only
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U worker -d worker_test"
-          --health-interval 3s --health-timeout 3s --health-retries 20
+    timeout-minutes: 15
+    env:
+      SGD_LOCAL_GITHUB_APP_KEY: CHANGE_ME
+      SGD_DOCKER_HOST_ALIAS: localhost
+      SGD_TARGET: local
+      PYTHONPATH: tools:.
+      WORKER_TEST_DB_DSN: postgresql://dashboard:local-db-password@localhost:5432/dashboard
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: pip install -r backend/worker/requirements.txt pytest
-      - run: python -m pytest -v backend/worker/tests
-        env:
-          WORKER_TEST_DB_DSN: postgresql://worker:worker-test-only@localhost:5432/worker_test
+      - run: pip install -r backend/worker/requirements.txt pytest jsonschema pyyaml openapi-spec-validator
       - run: docker build -f backend/worker/Dockerfile -t eclipes-worker:test .
+      - name: Start the real worker in the local Docker stack
+        run: docker compose -f compose/local/compose.yml up -d --build
+      - name: Wait for API and worker migrations
+        run: |
+          python - <<'PY'
+          import os
+          import time
+          from urllib.request import urlopen
+          import psycopg
+
+          deadline = time.monotonic() + 90
+          while time.monotonic() < deadline:
+              try:
+                  with urlopen('http://localhost:8000/api/health', timeout=3) as response:
+                      assert response.status == 200
+                  with psycopg.connect(os.environ['WORKER_TEST_DB_DSN'], connect_timeout=3, autocommit=True) as conn:
+                      assert all(conn.execute('SELECT to_regclass(%s) IS NOT NULL', (table,)).fetchone()[0]
+                                 for table in ('installations', 'repos', 'processed_deliveries'))
+                  break
+              except Exception:
+                  time.sleep(1)
+          else:
+              raise SystemExit('Docker stack or worker migrations did not become ready')
+          PY
+      - name: Run unit, contract, PostgreSQL and Docker E2E tests
+        run: python -m pytest -v -rs -p no:cacheprovider backend/worker/tests lambda/ingest/tests tools/sgd/tests tests/contracts tests/e2e
+      - name: Verify worker exits cleanly on SIGTERM
+        run: |
+          docker compose -f compose/local/compose.yml stop -t 30 worker
+          python - <<'PY'
+          import json
+          import subprocess
+
+          container = subprocess.check_output(['docker', 'compose', '-f', 'compose/local/compose.yml', 'ps', '-a', '-q', 'worker'], text=True).strip()
+          state = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]['State']
+          assert state['Status'] == 'exited' and state['ExitCode'] == 0, state
+          PY
+      - name: Container diagnostics
+        if: always()
+        run: |
+          docker compose -f compose/local/compose.yml ps -a
+          docker compose -f compose/local/compose.yml logs --no-color --tail 100
+      - name: Remove CI containers and test volumes
+        if: always()
+        run: docker compose -f compose/local/compose.yml down -v --remove-orphans

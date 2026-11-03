@@ -67,7 +67,8 @@ python -m pytest -v backend/worker/tests
 ```
 
 실제 DB 테스트까지 실행하려면 테스트용 PostgreSQL의 DSN을 `WORKER_TEST_DB_DSN`에 설정한다. 테스트마다 임시 스키마를 만들고 정리하며, 운영 DB를 사용하지 않는다.
-CI의 `worker` 작업은 PostgreSQL 17에서 동시 중복 처리, 순서 뒤바뀜, 트랜잭션 롤백과 재시도, 전체 repo 조회, 마이그레이션 재기동을 검증하고 Docker 이미지를 빌드한다.
+CI의 `worker` 작업은 이미지를 빌드하고 실제 Docker 스택을 실행한다. PostgreSQL 17에서 동시 중복 처리, 순서 뒤바뀜, 롤백/재시도, 전체 repo 조회, 마이그레이션 재기동과 수신 → S3/SQS → worker → DB 흐름, SIGTERM 종료를 검증한다.
+실제 App 설치/AWS 시연의 역할별 준비와 확인 순서는 [M1 시연 runbook](../../docs/runbook/m1-demo.md)을 따른다.
 
 ```powershell
 $env:WORKER_TEST_DB_DSN = 'postgresql://dashboard:local-db-password@localhost:5432/dashboard'
