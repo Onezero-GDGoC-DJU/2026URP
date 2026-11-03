@@ -28,9 +28,9 @@ const SESSION_SECRET = process.env.SESSION_SECRET || ''
 const OAUTH_CALLBACK_URL =
   `${BACKEND_URL}/auth/github/callback`
 
-// =============================
-// 환경변수 검증
-// =============================
+// ====================================
+// 환경변수 확인
+// ====================================
 
 if (SESSION_SECRET.length < 32) {
   console.error(
@@ -44,13 +44,13 @@ if (
   (!FRONTEND_URL.startsWith('https://') ||
     !BACKEND_URL.startsWith('https://'))
 ) {
-  console.error('운영 환경에서는 HTTPS가 필요합니다.')
+  console.error('운영 환경에서는 HTTPS 주소가 필요합니다.')
   process.exit(1)
 }
 
-// =============================
-// Express 기본 설정
-// =============================
+// ====================================
+// Express 설정
+// ====================================
 
 app.disable('x-powered-by')
 
@@ -71,8 +71,6 @@ if (IS_PRODUCTION) {
   }
 }
 
-// 개발용 세션 저장소
-// 운영 환경에서는 Redis 등의 저장소로 교체 필요
 app.use(
   session({
     name: 'swuniv.sid',
@@ -88,9 +86,9 @@ app.use(
   })
 )
 
-// =============================
-// 세션 관련 공통 함수
-// =============================
+// ====================================
+// 세션 함수
+// ====================================
 
 function saveSession(req) {
   return new Promise((resolve, reject) => {
@@ -133,10 +131,6 @@ function githubConfigured() {
   return Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET)
 }
 
-function createRandomState() {
-  return crypto.randomBytes(32).toString('hex')
-}
-
 function safeStateEquals(expected, actual) {
   if (
     typeof expected !== 'string' ||
@@ -148,17 +142,16 @@ function safeStateEquals(expected, actual) {
   const left = Buffer.from(expected, 'utf8')
   const right = Buffer.from(actual, 'utf8')
 
-  if (left.length !== right.length) {
-    return false
-  }
-
-  return crypto.timingSafeEqual(left, right)
+  return (
+    left.length === right.length &&
+    crypto.timingSafeEqual(left, right)
+  )
 }
 
 async function fetchWithTimeout(url, options = {}) {
   const controller = new AbortController()
 
-  const timeout = setTimeout(() => {
+  const timer = setTimeout(() => {
     controller.abort()
   }, 10000)
 
@@ -168,13 +161,13 @@ async function fetchWithTimeout(url, options = {}) {
       signal: controller.signal,
     })
   } finally {
-    clearTimeout(timeout)
+    clearTimeout(timer)
   }
 }
 
-// =============================
-// 서버 상태 확인
-// =============================
+// ====================================
+// 상태 확인
+// ====================================
 
 app.get('/health', (req, res) => {
   res.json({
@@ -183,9 +176,9 @@ app.get('/health', (req, res) => {
   })
 })
 
-// =============================
+// ====================================
 // GitHub OAuth 로그인 시작
-// =============================
+// ====================================
 
 app.get('/auth/github', async (req, res) => {
   if (!githubConfigured()) {
@@ -196,7 +189,7 @@ app.get('/auth/github', async (req, res) => {
   }
 
   try {
-    const state = createRandomState()
+    const state = crypto.randomBytes(32).toString('hex')
 
     req.session.oauthState = state
     req.session.oauthCreatedAt = Date.now()
@@ -212,20 +205,20 @@ app.get('/auth/github', async (req, res) => {
     url.searchParams.set('state', state)
     url.searchParams.set('scope', 'read:user')
 
-    return res.redirect(302, url.toString())
+    res.redirect(302, url.toString())
   } catch (error) {
-    console.error('OAuth 시작 오류:', error.message)
+    console.error('OAuth 시작 오류:', error)
 
-    return res.status(500).json({
+    res.status(500).json({
       error: 'OAUTH_START_FAILED',
       message: '로그인을 시작하지 못했습니다.',
     })
   }
 })
 
-// =============================
-// GitHub OAuth Callback
-// =============================
+// ====================================
+// GitHub OAuth 콜백
+// ====================================
 
 app.get('/auth/github/callback', async (req, res) => {
   const { code, state, error } = req.query
@@ -237,7 +230,7 @@ app.get('/auth/github/callback', async (req, res) => {
     try {
       await saveSession(req)
     } catch (saveError) {
-      console.error('OAuth 취소 처리 오류:', saveError)
+      console.error('OAuth 취소 세션 오류:', saveError)
     }
 
     return redirectToFrontend(res, 'oauth_denied')
@@ -276,7 +269,6 @@ app.get('/auth/github/callback', async (req, res) => {
   try {
     await saveSession(req)
 
-    // GitHub 인증 코드를 Access Token으로 교환
     const tokenResponse = await fetchWithTimeout(
       'https://github.com/login/oauth/access_token',
       {
@@ -309,7 +301,6 @@ app.get('/auth/github/callback', async (req, res) => {
       throw new Error('GitHub 토큰 발급 실패')
     }
 
-    // GitHub 사용자 정보 조회
     const userResponse = await fetchWithTimeout(
       'https://api.github.com/user',
       {
@@ -333,12 +324,11 @@ app.get('/auth/github/callback', async (req, res) => {
       !Number.isSafeInteger(githubUser.id) ||
       typeof githubUser.login !== 'string'
     ) {
-      throw new Error('GitHub 사용자 정보 오류')
+      throw new Error('GitHub 사용자 정보 형식 오류')
     }
 
     await regenerateSession(req)
 
-    // 액세스 토큰을 브라우저 세션에 저장하지 않음
     req.session.user = {
       id: githubUser.id,
       login: githubUser.login,
@@ -351,17 +341,20 @@ app.get('/auth/github/callback', async (req, res) => {
     return redirectToFrontend(res)
   } catch (callbackError) {
     console.error(
-      'OAuth 콜백 오류:',
+      'GitHub OAuth 콜백 오류:',
       callbackError.message
     )
 
-    return redirectToFrontend(res, 'oauth_callback_failed')
+    return redirectToFrontend(
+      res,
+      'oauth_callback_failed'
+    )
   }
 })
 
-// =============================
-// 로그인 사용자 조회
-// =============================
+// ====================================
+// 로그인 사용자 확인
+// ====================================
 
 app.get('/api/me', (req, res) => {
   if (!req.session.user) {
@@ -371,12 +364,12 @@ app.get('/api/me', (req, res) => {
     })
   }
 
-  return res.json(req.session.user)
+  res.json(req.session.user)
 })
 
-// =============================
+// ====================================
 // 로그아웃
-// =============================
+// ====================================
 
 app.post('/auth/logout', async (req, res) => {
   const origin = req.get('origin')
@@ -412,26 +405,25 @@ app.post('/auth/logout', async (req, res) => {
       path: '/',
     })
 
-    return res.json({
+    res.json({
       message: '로그아웃되었습니다.',
     })
-  } catch (logoutError) {
-    console.error('로그아웃 오류:', logoutError.message)
+  } catch (error) {
+    console.error('로그아웃 오류:', error)
 
-    return res.status(500).json({
+    res.status(500).json({
       error: 'LOGOUT_FAILED',
       message: '로그아웃에 실패했습니다.',
     })
   }
 })
 
-// ==================================================
+// ====================================
 // 개발 전용 목업 API
 //
-// OAuth / DB 연동 전에 API 형태를 테스트하기 위한 코드
-// 운영 환경에서는 이 API 전체가 비활성화됩니다.
-// 개발 서버도 127.0.0.1에서만 실행합니다.
-// ==================================================
+// 운영 환경에서는 비활성화
+// 실제 DB 및 관리자 인증은 추후 연결
+// ====================================
 
 if (!IS_PRODUCTION) {
   let teams = [
@@ -508,25 +500,11 @@ if (!IS_PRODUCTION) {
   let nextProjectId = 4
   let nextRepoId = 5
 
-  function validText(value, maxLength = 100) {
-    return (
-      typeof value === 'string' &&
-      value.trim().length > 0 &&
-      value.trim().length <= maxLength
-    )
-  }
+  // ------------------------------
+  // 공통 함수
+  // ------------------------------
 
-  function validDescription(value) {
-    return (
-      value === undefined ||
-      (
-        typeof value === 'string' &&
-        value.length <= 500
-      )
-    )
-  }
-
-  function validId(value) {
+  function parseId(value) {
     const id = Number(value)
 
     return Number.isSafeInteger(id) && id > 0
@@ -534,24 +512,59 @@ if (!IS_PRODUCTION) {
       : null
   }
 
-  function invalidRequest(res, message) {
+  function validName(value) {
+    return (
+      typeof value === 'string' &&
+      value.trim().length > 0 &&
+      value.trim().length <= 100
+    )
+  }
+
+  function validDescription(value) {
+    return (
+      typeof value === 'string' &&
+      value.length <= 500
+    )
+  }
+
+  function badRequest(res, message) {
     return res.status(400).json({
       error: 'BAD_REQUEST',
       message,
     })
   }
 
-  function findProject(id) {
-    return projects.find((item) => item.id === id)
+  function notFound(res, resource) {
+    return res.status(404).json({
+      error: `${resource}_NOT_FOUND`,
+      message: '요청한 항목을 찾을 수 없습니다.',
+    })
   }
 
-  function findTeam(id) {
+  function conflict(res, message) {
+    return res.status(409).json({
+      error: 'CONFLICT',
+      message,
+    })
+  }
+
+  function getTeam(id) {
     return teams.find((item) => item.id === id)
   }
 
+  function getProject(id) {
+    return projects.find((item) => item.id === id)
+  }
+
+  function getRepo(id) {
+    return repos.find((item) => item.id === id)
+  }
+
   function decorateRepo(repo) {
-    const project = findProject(repo.projectId)
-    const team = project ? findTeam(project.teamId) : null
+    const project = getProject(repo.projectId)
+    const team = project
+      ? getTeam(project.teamId)
+      : null
 
     return {
       ...repo,
@@ -561,9 +574,9 @@ if (!IS_PRODUCTION) {
     }
   }
 
-  // -----------------------------
-  // 팀 API
-  // -----------------------------
+  // ------------------------------
+  // 팀 조회
+  // ------------------------------
 
   app.get('/api/teams', (req, res) => {
     res.json({
@@ -574,14 +587,10 @@ if (!IS_PRODUCTION) {
   })
 
   app.get('/api/teams/:id', (req, res) => {
-    const id = validId(req.params.id)
-    const team = teams.find((item) => item.id === id)
+    const team = getTeam(parseId(req.params.id))
 
     if (!team) {
-      return res.status(404).json({
-        error: 'TEAM_NOT_FOUND',
-        message: '팀을 찾을 수 없습니다.',
-      })
+      return notFound(res, 'TEAM')
     }
 
     res.json({
@@ -590,11 +599,18 @@ if (!IS_PRODUCTION) {
     })
   })
 
+  // ------------------------------
+  // 팀 생성
+  // ------------------------------
+
   app.post('/api/teams', (req, res) => {
     const { name, description = '' } = req.body || {}
 
-    if (!validText(name) || !validDescription(description)) {
-      return invalidRequest(
+    if (
+      !validName(name) ||
+      !validDescription(description)
+    ) {
+      return badRequest(
         res,
         '팀 이름은 1~100자, 설명은 500자 이하로 입력하세요.'
       )
@@ -615,39 +631,126 @@ if (!IS_PRODUCTION) {
     })
   })
 
-  // -----------------------------
-  // 프로젝트 API
-  // -----------------------------
+  // ------------------------------
+  // 팀 수정 [신규]
+  // ------------------------------
 
-  app.get('/api/projects', (req, res) => {
-    const teamId = req.query.teamId
-      ? validId(req.query.teamId)
-      : null
+  app.patch('/api/teams/:id', (req, res) => {
+    const team = getTeam(parseId(req.params.id))
 
-    if (req.query.teamId && !teamId) {
-      return invalidRequest(res, 'teamId가 올바르지 않습니다.')
+    if (!team) {
+      return notFound(res, 'TEAM')
     }
 
-    const result = teamId
-      ? projects.filter((item) => item.teamId === teamId)
+    const { name, description } = req.body || {}
+
+    if (name === undefined && description === undefined) {
+      return badRequest(
+        res,
+        '수정할 항목을 입력하세요.'
+      )
+    }
+
+    if (name !== undefined && !validName(name)) {
+      return badRequest(
+        res,
+        '팀 이름은 1~100자로 입력하세요.'
+      )
+    }
+
+    if (
+      description !== undefined &&
+      !validDescription(description)
+    ) {
+      return badRequest(
+        res,
+        '설명은 500자 이하로 입력하세요.'
+      )
+    }
+
+    if (name !== undefined) {
+      team.name = name.trim()
+    }
+
+    if (description !== undefined) {
+      team.description = description.trim()
+    }
+
+    res.json({
+      mock: true,
+      message: '목업 팀 정보가 수정되었습니다.',
+      item: team,
+    })
+  })
+
+  // ------------------------------
+  // 팀 삭제 [신규]
+  // 프로젝트가 있으면 삭제 금지
+  // ------------------------------
+
+  app.delete('/api/teams/:id', (req, res) => {
+    const id = parseId(req.params.id)
+    const team = getTeam(id)
+
+    if (!team) {
+      return notFound(res, 'TEAM')
+    }
+
+    const hasProjects = projects.some(
+      (project) => project.teamId === id
+    )
+
+    if (hasProjects) {
+      return conflict(
+        res,
+        '등록된 프로젝트가 있는 팀은 삭제할 수 없습니다. 프로젝트를 먼저 정리하세요.'
+      )
+    }
+
+    teams = teams.filter((item) => item.id !== id)
+
+    res.json({
+      mock: true,
+      message: '목업 팀이 삭제되었습니다.',
+      deletedId: id,
+    })
+  })
+
+  // ------------------------------
+  // 프로젝트 조회
+  // ------------------------------
+
+  app.get('/api/projects', (req, res) => {
+    const hasFilter = req.query.teamId !== undefined
+    const teamId = hasFilter
+      ? parseId(req.query.teamId)
+      : null
+
+    if (hasFilter && !teamId) {
+      return badRequest(
+        res,
+        'teamId가 올바르지 않습니다.'
+      )
+    }
+
+    const items = hasFilter
+      ? projects.filter(
+          (project) => project.teamId === teamId
+        )
       : projects
 
     res.json({
       mock: true,
-      items: result,
-      total: result.length,
+      items,
+      total: items.length,
     })
   })
 
   app.get('/api/projects/:id', (req, res) => {
-    const id = validId(req.params.id)
-    const project = findProject(id)
+    const project = getProject(parseId(req.params.id))
 
     if (!project) {
-      return res.status(404).json({
-        error: 'PROJECT_NOT_FOUND',
-        message: '프로젝트를 찾을 수 없습니다.',
-      })
+      return notFound(res, 'PROJECT')
     }
 
     res.json({
@@ -656,6 +759,10 @@ if (!IS_PRODUCTION) {
     })
   })
 
+  // ------------------------------
+  // 프로젝트 생성
+  // ------------------------------
+
   app.post('/api/projects', (req, res) => {
     const {
       teamId,
@@ -663,17 +770,20 @@ if (!IS_PRODUCTION) {
       description = '',
     } = req.body || {}
 
-    const parsedTeamId = validId(teamId)
+    const parsedTeamId = parseId(teamId)
 
-    if (!parsedTeamId || !findTeam(parsedTeamId)) {
-      return invalidRequest(
+    if (!parsedTeamId || !getTeam(parsedTeamId)) {
+      return badRequest(
         res,
         '존재하는 팀의 teamId를 입력하세요.'
       )
     }
 
-    if (!validText(name) || !validDescription(description)) {
-      return invalidRequest(
+    if (
+      !validName(name) ||
+      !validDescription(description)
+    ) {
+      return badRequest(
         res,
         '프로젝트 이름은 1~100자, 설명은 500자 이하로 입력하세요.'
       )
@@ -695,39 +805,155 @@ if (!IS_PRODUCTION) {
     })
   })
 
-  // -----------------------------
-  // 저장소 API
-  // -----------------------------
+  // ------------------------------
+  // 프로젝트 수정 [신규]
+  // ------------------------------
 
-  app.get('/api/repos', (req, res) => {
-    const projectId = req.query.projectId
-      ? validId(req.query.projectId)
-      : null
+  app.patch('/api/projects/:id', (req, res) => {
+    const project = getProject(parseId(req.params.id))
 
-    if (req.query.projectId && !projectId) {
-      return invalidRequest(res, 'projectId가 올바르지 않습니다.')
+    if (!project) {
+      return notFound(res, 'PROJECT')
     }
 
-    const result = projectId
-      ? repos.filter((repo) => repo.projectId === projectId)
+    const {
+      teamId,
+      name,
+      description,
+    } = req.body || {}
+
+    if (
+      teamId === undefined &&
+      name === undefined &&
+      description === undefined
+    ) {
+      return badRequest(
+        res,
+        '수정할 항목을 입력하세요.'
+      )
+    }
+
+    let parsedTeamId
+
+    if (teamId !== undefined) {
+      parsedTeamId = parseId(teamId)
+
+      if (!parsedTeamId || !getTeam(parsedTeamId)) {
+        return badRequest(
+          res,
+          '존재하는 팀의 teamId를 입력하세요.'
+        )
+      }
+    }
+
+    if (name !== undefined && !validName(name)) {
+      return badRequest(
+        res,
+        '프로젝트 이름은 1~100자로 입력하세요.'
+      )
+    }
+
+    if (
+      description !== undefined &&
+      !validDescription(description)
+    ) {
+      return badRequest(
+        res,
+        '설명은 500자 이하로 입력하세요.'
+      )
+    }
+
+    if (parsedTeamId !== undefined) {
+      project.teamId = parsedTeamId
+    }
+
+    if (name !== undefined) {
+      project.name = name.trim()
+    }
+
+    if (description !== undefined) {
+      project.description = description.trim()
+    }
+
+    res.json({
+      mock: true,
+      message: '목업 프로젝트 정보가 수정되었습니다.',
+      item: project,
+    })
+  })
+
+  // ------------------------------
+  // 프로젝트 삭제 [신규]
+  // 저장소가 있으면 삭제 금지
+  // ------------------------------
+
+  app.delete('/api/projects/:id', (req, res) => {
+    const id = parseId(req.params.id)
+    const project = getProject(id)
+
+    if (!project) {
+      return notFound(res, 'PROJECT')
+    }
+
+    const hasRepos = repos.some(
+      (repo) => repo.projectId === id
+    )
+
+    if (hasRepos) {
+      return conflict(
+        res,
+        '등록된 저장소가 있는 프로젝트는 삭제할 수 없습니다. 저장소를 먼저 정리하세요.'
+      )
+    }
+
+    projects = projects.filter(
+      (item) => item.id !== id
+    )
+
+    res.json({
+      mock: true,
+      message: '목업 프로젝트가 삭제되었습니다.',
+      deletedId: id,
+    })
+  })
+
+  // ------------------------------
+  // 저장소 조회
+  // ------------------------------
+
+  app.get('/api/repos', (req, res) => {
+    const hasFilter =
+      req.query.projectId !== undefined
+
+    const projectId = hasFilter
+      ? parseId(req.query.projectId)
+      : null
+
+    if (hasFilter && !projectId) {
+      return badRequest(
+        res,
+        'projectId가 올바르지 않습니다.'
+      )
+    }
+
+    const items = hasFilter
+      ? repos.filter(
+          (repo) => repo.projectId === projectId
+        )
       : repos
 
     res.json({
       mock: true,
-      items: result.map(decorateRepo),
-      total: result.length,
+      items: items.map(decorateRepo),
+      total: items.length,
     })
   })
 
   app.get('/api/repos/:id', (req, res) => {
-    const id = validId(req.params.id)
-    const repo = repos.find((item) => item.id === id)
+    const repo = getRepo(parseId(req.params.id))
 
     if (!repo) {
-      return res.status(404).json({
-        error: 'REPO_NOT_FOUND',
-        message: '저장소를 찾을 수 없습니다.',
-      })
+      return notFound(res, 'REPO')
     }
 
     res.json({
@@ -736,44 +962,49 @@ if (!IS_PRODUCTION) {
     })
   })
 
+  // ------------------------------
+  // 저장소 생성
+  // ------------------------------
+
   app.post('/api/repos', (req, res) => {
     const { projectId, name } = req.body || {}
-    const parsedProjectId = validId(projectId)
+    const parsedProjectId = parseId(projectId)
 
-    if (!parsedProjectId || !findProject(parsedProjectId)) {
-      return invalidRequest(
+    if (
+      !parsedProjectId ||
+      !getProject(parsedProjectId)
+    ) {
+      return badRequest(
         res,
         '존재하는 프로젝트의 projectId를 입력하세요.'
       )
     }
 
-    if (!validText(name)) {
-      return invalidRequest(
+    if (!validName(name)) {
+      return badRequest(
         res,
         '저장소 이름은 1~100자로 입력하세요.'
       )
     }
 
-    const normalizedName = name.trim()
+    const duplicate = repos.some(
+      (repo) =>
+        repo.projectId === parsedProjectId &&
+        repo.name.toLowerCase() ===
+          name.trim().toLowerCase()
+    )
 
-    if (
-      repos.some(
-        (repo) =>
-          repo.projectId === parsedProjectId &&
-          repo.name.toLowerCase() === normalizedName.toLowerCase()
+    if (duplicate) {
+      return conflict(
+        res,
+        '이미 등록된 목업 저장소입니다.'
       )
-    ) {
-      return res.status(409).json({
-        error: 'REPO_ALREADY_EXISTS',
-        message: '이미 등록된 목업 저장소입니다.',
-      })
     }
 
     const repo = {
       id: nextRepoId++,
       projectId: parsedProjectId,
-      name: normalizedName,
-      // GitHub에서 실제 연결한 것은 아님
+      name: name.trim(),
       status: 'DISCONNECTED',
       lastSyncAt: null,
     }
@@ -787,41 +1018,126 @@ if (!IS_PRODUCTION) {
     })
   })
 
-  // 개발용 상태 표시 수정
-  // 실제 GitHub App 설치/해제를 수행하지 않습니다.
+  // ------------------------------
+  // 저장소 수정 [기능 확장]
+  // 이름/소속 프로젝트/목업 상태
+  // ------------------------------
+
   app.patch('/api/repos/:id', (req, res) => {
-    const id = validId(req.params.id)
-    const repo = repos.find((item) => item.id === id)
+    const repo = getRepo(parseId(req.params.id))
 
     if (!repo) {
-      return res.status(404).json({
-        error: 'REPO_NOT_FOUND',
-        message: '저장소를 찾을 수 없습니다.',
-      })
+      return notFound(res, 'REPO')
     }
 
-    const { status } = req.body || {}
+    const {
+      name,
+      projectId,
+      status,
+    } = req.body || {}
 
-    if (!['CONNECTED', 'DISCONNECTED'].includes(status)) {
-      return invalidRequest(
+    if (
+      name === undefined &&
+      projectId === undefined &&
+      status === undefined
+    ) {
+      return badRequest(
+        res,
+        '수정할 항목을 입력하세요.'
+      )
+    }
+
+    let parsedProjectId = repo.projectId
+
+    if (projectId !== undefined) {
+      parsedProjectId = parseId(projectId)
+
+      if (
+        !parsedProjectId ||
+        !getProject(parsedProjectId)
+      ) {
+        return badRequest(
+          res,
+          '존재하는 프로젝트의 projectId를 입력하세요.'
+        )
+      }
+    }
+
+    if (name !== undefined && !validName(name)) {
+      return badRequest(
+        res,
+        '저장소 이름은 1~100자로 입력하세요.'
+      )
+    }
+
+    if (
+      status !== undefined &&
+      !['CONNECTED', 'DISCONNECTED'].includes(status)
+    ) {
+      return badRequest(
         res,
         'status는 CONNECTED 또는 DISCONNECTED여야 합니다.'
       )
     }
 
-    repo.status = status
+    const nextName =
+      name !== undefined ? name.trim() : repo.name
+
+    const duplicate = repos.some(
+      (item) =>
+        item.id !== repo.id &&
+        item.projectId === parsedProjectId &&
+        item.name.toLowerCase() ===
+          nextName.toLowerCase()
+    )
+
+    if (duplicate) {
+      return conflict(
+        res,
+        '같은 프로젝트에 동일한 저장소 이름이 있습니다.'
+      )
+    }
+
+    repo.projectId = parsedProjectId
+    repo.name = nextName
+
+    if (status !== undefined) {
+      repo.status = status
+    }
 
     res.json({
       mock: true,
-      message: '목업 저장소 상태가 변경되었습니다.',
+      message: '목업 저장소 정보가 수정되었습니다.',
       item: decorateRepo(repo),
     })
   })
 
-  // -----------------------------
-  // 관리자용 API 목업
-  // 실제 운영 관리자 권한이 아님
-  // -----------------------------
+  // ------------------------------
+  // 저장소 삭제 [신규]
+  // ------------------------------
+
+  app.delete('/api/repos/:id', (req, res) => {
+    const id = parseId(req.params.id)
+    const repo = getRepo(id)
+
+    if (!repo) {
+      return notFound(res, 'REPO')
+    }
+
+    repos = repos.filter(
+      (item) => item.id !== id
+    )
+
+    res.json({
+      mock: true,
+      message: '목업 저장소가 삭제되었습니다.',
+      deletedId: id,
+    })
+  })
+
+  // ------------------------------
+  // 개발용 관리자 통계
+  // ------------------------------
 
   app.get('/api/admin/summary', (req, res) => {
     res.json({
@@ -840,9 +1156,9 @@ if (!IS_PRODUCTION) {
   })
 }
 
-// =============================
-// 존재하지 않는 API
-// =============================
+// ====================================
+// 404 처리
+// ====================================
 
 app.use((req, res) => {
   res.status(404).json({
@@ -851,9 +1167,9 @@ app.use((req, res) => {
   })
 })
 
-// =============================
-// 에러 처리
-// =============================
+// ====================================
+// 오류 처리
+// ====================================
 
 app.use((error, req, res, next) => {
   if (error instanceof SyntaxError && 'body' in error) {
@@ -871,12 +1187,10 @@ app.use((error, req, res, next) => {
   })
 })
 
-// =============================
-// 서버 실행
-// =============================
+// ====================================
+// 서버 시작
+// ====================================
 
-// 개발 서버는 다른 컴퓨터에서 접근하지 못하도록
-// 로컬 주소에만 연결
 const HOST = IS_PRODUCTION
   ? '0.0.0.0'
   : '127.0.0.1'
@@ -896,5 +1210,6 @@ app.listen(PORT, HOST, () => {
       IS_PRODUCTION ? '비활성화' : '활성화'
     }`
   )
+  console.log('수정·삭제 API 코드 준비 완료')
   console.log('')
 })

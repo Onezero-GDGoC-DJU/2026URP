@@ -1,51 +1,331 @@
 
-:root {
-  font-family:
-    "Pretendard",
-    "Noto Sans KR",
-    "Malgun Gothic",
-    Arial,
-    sans-serif;
+/* ========================================
+   전체 기본 스타일
+======================================== */
 
-  color: #17243b;
-  background: #ffffff;
+:root {
+  font-family: 'Pretendard', 'Noto Sans KR', Arial, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
 }
 
-* {
-  box-sizing: border-box;
-}
-
-html {
-  scroll-behavior: smooth;
-  scroll-padding-top: 85px;
+html,
+body,
+#root {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
 }
 
 body {
-  margin: 0;
   min-width: 320px;
+}
+
+#root {
   min-height: 100vh;
 }
 
-button,
-input,
-select,
-textarea {
-  font-family: inherit;
+/* ========================================
+   GitHub App 설치 가이드
+   페이지 전체 정렬
+======================================== */
+
+.guide-page {
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 12px 0 40px;
 }
 
-button {
-  cursor: pointer;
+.guide-page > h1 {
+  color: #173d70;
+  font-size: 32px;
+  font-weight: 800;
+  margin: 0 0 12px;
 }
 
-a {
-  color: inherit;
+.guide-page > p {
+  color: #7588a1;
+  font-size: 15px;
+  line-height: 1.8;
+  margin: 0 0 32px;
 }
 
-img {
-  max-width: 100%;
-  height: auto;
+/* ========================================
+   STEP 카드 정렬
+======================================== */
+
+.guide-page .guide-step {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.5fr);
+  align-items: center;
+
+  gap: 36px;
+  width: 100%;
+  min-height: 330px;
+
+  padding: 30px;
+  margin: 0 0 24px;
+
+  background: #ffffff;
+  border: 1px solid #dde7f3;
+  border-radius: 16px;
+
+  box-shadow: 0 3px 12px rgba(18, 52, 100, 0.025);
+}
+
+/* 왼쪽 단계 설명 */
+
+.guide-page .guide-step > div:first-child {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.guide-page .guide-step > div:first-child > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+
+  background: #eaf2ff;
+  color: #235cbb;
+
+  font-size: 12px;
+  font-weight: 800;
+
+  padding: 8px 13px;
+  border-radius: 20px;
+  margin-bottom: 18px;
+}
+
+.guide-page .guide-step h2 {
+  color: #1d416d;
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.4;
+  margin: 0 0 16px;
+}
+
+.guide-page .guide-step p {
+  color: #657c98;
+  font-size: 15px;
+  line-height: 1.9;
+  margin: 0 0 18px;
+  word-break: keep-all;
+}
+
+/* ========================================
+   오른쪽 이미지 정렬
+======================================== */
+
+.guide-page .guide-image,
+.guide-page .guide-image-placeholder {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 360px;
+
+  padding: 12px;
+  margin: 0 auto;
+
+  background: #f4f7fc;
+  border: 1px solid #dce6f3;
+  border-radius: 12px;
+
+  object-fit: contain;
+  object-position: center center;
+}
+
+/* 이미지가 없는 경우 */
+
+.guide-page .guide-image-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+
+  color: #899bb1;
+}
+
+.guide-page .guide-image-placeholder strong {
+  color: #59708e;
+  font-size: 16px;
+}
+
+.guide-page .guide-image-placeholder p {
+  font-size: 13px;
+  margin: 0;
+}
+
+/* ========================================
+   STEP 1
+   세로로 긴 로그인 화면
+======================================== */
+
+.guide-page .guide-step:nth-of-type(1) .guide-image {
+  height: 400px;
+  padding: 16px;
+  object-fit: contain;
+}
+
+/* ========================================
+   STEP 2
+   가로로 긴 팀·프로젝트 화면
+======================================== */
+
+.guide-page .guide-step:nth-of-type(2) .guide-image {
+  height: 330px;
+  padding: 8px;
+  object-fit: contain;
+}
+
+/* ========================================
+   STEP 3
+   세로로 긴 GitHub App 설치 화면
+======================================== */
+
+.guide-page .guide-step:nth-of-type(3) .guide-image {
+  height: 480px;
+  padding: 12px;
+  object-fit: contain;
+}
+
+/* ========================================
+   STEP 4
+   가로로 긴 저장소 선택 화면
+======================================== */
+
+.guide-page .guide-step:nth-of-type(4) .guide-image {
+  height: 300px;
+  padding: 8px;
+  object-fit: contain;
+}
+
+/* ========================================
+   설치 버튼
+======================================== */
+
+.guide-page .primary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+
+  padding: 13px 20px;
+  min-height: 44px;
+
+  color: white;
+  background: #245db7;
+  border: 1px solid #245db7;
+  border-radius: 9px;
+
+  font-size: 13px;
+  font-weight: 800;
+  text-decoration: none;
+
+  transition: background 0.2s ease;
+}
+
+.guide-page .primary-button:hover {
+  background: #183e82;
+}
+
+/* 설치 완료 안내 */
+
+.guide-page .panel {
+  margin-top: 28px;
+  padding: 28px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid #dde7f3;
+}
+
+/* ========================================
+   태블릿
+======================================== */
+
+@media (max-width: 1000px) {
+  .guide-page {
+    padding: 10px 4px 30px;
+  }
+
+  .guide-page .guide-step {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+    gap: 20px;
+    padding: 24px;
+  }
+
+  .guide-page .guide-step h2 {
+    font-size: 21px;
+  }
+
+  .guide-page .guide-step:nth-of-type(1) .guide-image,
+  .guide-page .guide-step:nth-of-type(2) .guide-image,
+  .guide-page .guide-step:nth-of-type(3) .guide-image,
+  .guide-page .guide-step:nth-of-type(4) .guide-image {
+    height: 320px;
+  }
+}
+
+/* ========================================
+   모바일
+======================================== */
+
+@media (max-width: 700px) {
+  .guide-page {
+    padding: 5px 0 25px;
+  }
+
+  .guide-page > h1 {
+    font-size: 26px;
+  }
+
+  .guide-page > p {
+    font-size: 14px;
+    margin-bottom: 24px;
+  }
+
+  .guide-page .guide-step {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    min-height: auto;
+
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+
+  .guide-page .guide-step h2 {
+    font-size: 21px;
+  }
+
+  .guide-page .guide-step p {
+    font-size: 14px;
+    line-height: 1.8;
+  }
+
+  .guide-page .guide-step:nth-of-type(1) .guide-image,
+  .guide-page .guide-step:nth-of-type(2) .guide-image,
+  .guide-page .guide-step:nth-of-type(3) .guide-image,
+  .guide-page .guide-step:nth-of-type(4) .guide-image {
+    width: 100%;
+    height: 280px;
+    padding: 8px;
+  }
+
+  .guide-page .guide-image-placeholder {
+    height: 260px;
+  }
+
+  .guide-page .primary-button {
+    width: 100%;
+  }
+
+  .guide-page .panel {
+    padding: 20px;
+  }
 }
