@@ -20,7 +20,7 @@ jobs:
           POSTGRES_PASSWORD: worker-test-only
         ports: ['5432:5432']
         options: >-
-          --health-cmd 'pg_isready -U worker -d worker_test'
+          --health-cmd "pg_isready -U worker -d worker_test"
           --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
