@@ -43,7 +43,7 @@ GitHub ─▶ ingest :9000 ─▶ moto :4566 (S3 raw, SQS+DLQ, SSM) ─▶ worke
 | edge | CloudFront | 경로 규칙과 헤더 추가를 흉내 낸 프록시 |
 | caddy | EC2의 Caddy | **운영과 같은 Caddyfile** (`compose/caddy/`) |
 | api | EC2 API 컨테이너 (C) | 지금은 stub (`/api/health`, `/api/version`만). AWS 자격증명 없음 (운영과 같음) |
-| worker | EC2 워커 컨테이너 (B) | 지금은 stub (큐를 비우고 로그만, DB 저장 안 함). App 키는 `/run/secrets/github-app-key` |
+| worker | EC2 워커 컨테이너 (B) | 실제 M1 워커: 마이그레이션 → 설치 이벤트 멱등 저장. App 키는 `/run/secrets/github-app-key` |
 | ingest | API Gateway + Lambda | **운영과 같은 `handler.py`** |
 | moto | S3, SQS, SSM | 오픈소스 AWS 에뮬레이터 (가입 불필요) |
 | postgres | RDS PostgreSQL | `postgres:17` |

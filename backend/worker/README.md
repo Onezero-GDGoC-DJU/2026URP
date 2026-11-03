@@ -1,6 +1,6 @@
 # worker (B: 수집 백엔드)
 
-SQS에서 이벤트를 꺼내 S3 원본을 읽고 RDS에 멱등 upsert한다. 언어/프레임워크는 B가 정한다. 이 폴더에 코드와 `Dockerfile`을 두면 로컬과 AWS에 그대로 올라간다.
+SQS에서 이벤트를 꺼내 S3 원본을 읽고 PostgreSQL에 멱등 upsert한다. Python 3.13, boto3, psycopg 3으로 구현했다. 로컬과 AWS에서 같은 `Dockerfile`과 환경변수 계약을 사용한다.
 
 ## 먼저 읽을 것
 
@@ -16,27 +16,64 @@ SQS에서 이벤트를 꺼내 S3 원본을 읽고 RDS에 멱등 upsert한다. �
 ## 시작하기 (AWS 없이)
 
 ```bash
-./sgd up                                 # 전체 로컬 스택 (지금은 stub worker가 큐를 비움)
+./sgd use local
+./sgd up
+./sgd send installation.created
+./sgd logs worker -f
+./sgd test
 ```
-1. `backend/worker/Dockerfile`을 만든다. 빌드 컨텍스트는 저장소 루트다 (`COPY backend/worker/ /app/`).
-2. `compose/local/.env`에서 `WORKER_DOCKERFILE=backend/worker/Dockerfile`로 바꾼다 (이 변경도 커밋).
-3. `./sgd up` → `./sgd send installation.created` → `./sgd logs worker -f`
-4. `./sgd test` → `test_pipeline_db`(시연 기준 #3~#5, T2, T5)가 skip에서 **통과**로 바뀌면 M1 완료.
 
-IDE에서 직접 실행할 때: `./sgd up --dev-worker`(컨테이너 worker 제외) → IDE 실행 구성에 저장소 루트의 `.env.active`를 환경변수로 불러온다. DB는 `localhost:5432`, 큐/S3는 `localhost:4566`(moto).
+Windows PowerShell에서는 `./sgd` 대신 `.\sgd.cmd`를 쓴다. Docker Desktop이 실행 중이어야 한다.
+`compose/local/.env`는 실제 워커를 기본 선택한다. 빌드 컨텍스트는 저장소 루트이며, 기동 시 `backend/migrations/`를 적용한다.
+`test_pipeline_db`(시연 기준 #3~#5, T2)가 skip 없이 통과하면 M1 저장 흐름을 확인한 것이다.
+`GET /api/installations` 구현은 C 담당이며, API가 아직 stub이면 해당 API 테스트는 skip된다.
+
+IDE에서 직접 실행할 때: `./sgd up --dev-worker`(컨테이너 worker 제외) → IDE 실행 구성에 저장소 루트의 `.env.active`를 환경변수로 불러온다. DB는 `localhost:5432`, 큐/S3는 `localhost:4566`(moto). 저장소 루트에서 아래 명령으로 시작한다.
+
+```bash
+python -m pip install -r backend/worker/requirements.txt
+python -m backend.worker
+```
 
 ## M1 할 일 (11/5)
 
-- [ ] 마이그레이션: `backend/migrations/`에 M1 테이블 3개. worker 기동 시 적용 ([migrations/README.md](../migrations/README.md))
-- [ ] SQS 롱 폴링 루프 (`WaitTimeSeconds=20`, 최대 10건), 처리 후에만 `DeleteMessage`
-- [ ] `processed_deliveries`로 중복 차단 (같은 `delivery_id`는 한 번만 반영, 트랜잭션 안에서)
-- [ ] `installation.created` → installations ACTIVE upsert + repos LINKED upsert
-- [ ] `installation_repositories.added/removed` → repos LINKED/UNLINKED (설치 행이 없으면 payload의 installation으로 먼저 upsert: 순서 뒤바뀜 대비)
-- [ ] `installation.deleted` → REMOVED + `removed_at`, `suspend/unsuspend` → SUSPENDED/ACTIVE
-- [ ] push, pull_request, issues → `IGNORED`로 기록하고 메시지 삭제 (처리는 P0)
-- [ ] `repositories_selection=all`이면 설치 토큰으로 `GET /installation/repositories` (App 키 필요 → 키가 없으면 로그 남기고 건너뜀)
-- [ ] `/run/secrets/github-app-key`가 PEM이 아니면(`CHANGE_ME`) App 연동만 끄고 정상 동작
-- [ ] 커밋 이메일 등 개인정보를 DB와 로그에 남기지 않는다
+- [x] 마이그레이션: `backend/migrations/`에 M1 테이블 3개. worker 기동 시 적용 ([migrations/README.md](../migrations/README.md))
+- [x] SQS 롱 폴링 루프 (`WaitTimeSeconds=20`, 최대 10건), DB 커밋 후에만 `DeleteMessage`
+- [x] `processed_deliveries`로 중복 차단 (동시 재전송도 같은 트랜잭션에서 한 번만 반영)
+- [x] `installation.created` → installations ACTIVE upsert + repos LINKED upsert
+- [x] `installation_repositories.added/removed` → repos LINKED/UNLINKED (설치 행이 없으면 먼저 upsert)
+- [x] `installation.deleted` → REMOVED + `removed_at`, repos UNLINKED. `suspend/unsuspend` → SUSPENDED/ACTIVE
+- [x] push, pull_request, issues → `IGNORED`로 기록하고 메시지 삭제 (처리는 P0)
+- [x] `installation.repository_selection=all`이면 App JWT → 설치 토큰 → `GET /installation/repositories` 전체 페이지 조회
+- [x] App ID/키가 없거나 PEM이 아니면(`CHANGE_ME`) App 연동만 끄고 정상 동작
+- [x] 커밋 이메일 등 개인정보를 DB와 로그에 남기지 않는다
+
+## 처리와 재시도
+
+- `events.py`: 중복 delivery 선점, 설치별 DB 잠금, 설치/repo upsert, 처리 완료 기록을 하나의 트랜잭션으로 묶는다. 실패하면 전부 롤백한다. 실패 기록 때문에 재시도가 차단되지 않도록 일반 실패는 `processed_deliveries`에 남기지 않는다.
+- `queue.py`: DB 커밋 후에만 ACK한다. 실패 시 삭제하지 않아 SQS 설정에 따라 재시도/DLQ로 이동한다. 배치 내 대기 중 메시지를 포함해 20초마다 가시성을 60초로 연장한다.
+- 늦게 도착한 `created`는 기존 SUSPENDED/REMOVED 상태와 UNLINKED repo를 되돌리지 않는다. 삭제된 installation ID는 다시 활성화하지 않는다. 중복 upsert는 `team_id`와 `project_id`를 보존한다.
+- SIGTERM/SIGINT 시 열린 트랜잭션을 정리하고 종료한다. 커밋 전에 중단된 메시지는 삭제되지 않으며, 커밋 직후 중단된 메시지는 재전달되어도 중복 반영되지 않는다.
+- `all` 조회에 필요한 App 키가 없으면 경고를 남기고 payload의 repo만 저장한다. 전체 repo 수는 실제 App 키를 주입한 시연에서 확인해야 한다. 키가 정상인데 GitHub 요청이 실패하면 이벤트 전체를 재시도한다.
+- 표준 큐의 임의 순서에서 모든 최신 상태를 판정하는 reconcile은 P1 범위다.
+
+## 워커 테스트
+
+`./sgd test`는 기존 전체 흐름 테스트를 실행한다. 워커 전용 테스트는 아래처럼 실행한다.
+
+```bash
+python -m pip install -r backend/worker/requirements.txt pytest
+python -m pytest -v backend/worker/tests
+```
+
+실제 DB 테스트까지 실행하려면 테스트용 PostgreSQL의 DSN을 `WORKER_TEST_DB_DSN`에 설정한다. 테스트마다 임시 스키마를 만들고 정리하며, 운영 DB를 사용하지 않는다.
+CI의 `worker` 작업은 이미지를 빌드하고 실제 Docker 스택을 실행한다. PostgreSQL 17에서 동시 중복 처리, 순서 뒤바뀜, 롤백/재시도, 전체 repo 조회, 마이그레이션 재기동과 수신 → S3/SQS → worker → DB 흐름, SIGTERM 종료를 검증한다.
+실제 App 설치/AWS 시연의 역할별 준비와 확인 순서는 [M1 시연 runbook](../../docs/runbook/m1-demo.md)을 따른다.
+
+```powershell
+$env:WORKER_TEST_DB_DSN = 'postgresql://dashboard:local-db-password@localhost:5432/dashboard'
+python -m pytest -v backend/worker/tests
+```
 
 ## P0/P1
 

@@ -1,6 +1,7 @@
 # 저장소 루트를 빌드 컨텍스트로 쓰는 이미지용 (compose/local)
 .git
 .sgd
+.venv
 .env.active
 **/.terraform
 **/.build
