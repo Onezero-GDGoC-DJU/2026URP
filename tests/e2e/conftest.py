@@ -63,6 +63,8 @@ def load_fixture(name, installation_id=None, repo_ids=None):
             for repo in data.get(key, []):
                 if repo["id"] in repo_ids:
                     repo["id"] = repo_ids[repo["id"]]
+        if data.get("repository", {}).get("id") in repo_ids:   # push, pull_request, issues
+            data["repository"]["id"] = repo_ids[data["repository"]["id"]]
     return data
 
 

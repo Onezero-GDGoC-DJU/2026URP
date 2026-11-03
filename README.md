@@ -24,7 +24,7 @@ GitHub ──webhook──▶ API Gateway ─▶ Lambda(서명 검증) ─▶ S3
 | B 수집 백엔드 | [backend/worker/README.md](backend/worker/README.md), [backend/migrations/](backend/migrations/README.md) | `./sgd test`의 `test_pipeline_db`가 통과 |
 | C 웹 API | [backend/api/README.md](backend/api/README.md) | `./sgd test`의 `test_api_contract`가 통과 |
 | C 프런트 | [web/README.md](web/README.md) | `./sgd web deploy` 후 http://localhost:8000 |
-| A 인프라 | [docs/runbook/deploy.md](docs/runbook/deploy.md), [docs/runbook/github-app.md](docs/runbook/github-app.md) | `sgd test` (대상 aws) |
+| A 인프라 | [docs/runbook/deploy.md](docs/runbook/deploy.md), [docs/runbook/github-app.md](docs/runbook/github-app.md), [docs/runbook/m1-demo.md](docs/runbook/m1-demo.md) | `sgd test`, `sgd check m1` (대상 aws) |
 
 ## 빠른 시작
 
@@ -34,6 +34,7 @@ GitHub ──webhook──▶ API Gateway ─▶ Lambda(서명 검증) ─▶ S3
 ./sgd            # 메뉴 (Windows: sgd 또는 sgd.cmd 더블클릭)
 ./sgd up         # 로컬에 AWS 구성 전체 기동 (CloudFront, API GW+Lambda, S3·SQS·SSM, EC2 api/worker, RDS)
 ./sgd test       # 단위 + E2E 테스트
+./sgd check m1   # M1 시연 기준(명세 6-2) 점검 + 증빙 표
 ./sgd use aws    # 대상 전환 → 이후 up/test/send/status가 AWS로 동작 (up은 초기 세팅 자동)
 ```
 

@@ -25,7 +25,7 @@ SQS에서 이벤트를 꺼내 S3 원본을 읽고 PostgreSQL에 멱등 upsert한
 
 Windows PowerShell에서는 `./sgd` 대신 `.\sgd.cmd`를 쓴다. Docker Desktop이 실행 중이어야 한다.
 `compose/local/.env`는 실제 워커를 기본 선택한다. 빌드 컨텍스트는 저장소 루트이며, 기동 시 `backend/migrations/`를 적용한다.
-`test_pipeline_db`(시연 기준 #3~#5, T2)가 skip 없이 통과하면 M1 저장 흐름을 확인한 것이다.
+`test_pipeline_db`(시연 기준 #3~#5, T2)가 skip 없이 통과하면 M1 저장 흐름을 확인한 것이다. `./sgd check m1`로 시연 기준 전체를 한 번에 볼 수 있다.
 `GET /api/installations` 구현은 C 담당이며, API가 아직 stub이면 해당 API 테스트는 skip된다.
 
 IDE에서 직접 실행할 때: `./sgd up --dev-worker`(컨테이너 worker 제외) → IDE 실행 구성에 저장소 루트의 `.env.active`를 환경변수로 불러온다. DB는 `localhost:5432`, 큐/S3는 `localhost:4566`(moto). 저장소 루트에서 아래 명령으로 시작한다.
@@ -78,6 +78,9 @@ python -m pytest -v backend/worker/tests
 ## P0/P1
 
 - P0: push/PR/issue → `activities` upsert (`UNIQUE(repo_id, kind, ref)`, 커밋 제목은 첫 줄만), T3, T5, T6
+  - fixture: `push`, `pull_request.opened/closed`, `issues.opened/closed` (`./sgd send push`). 이메일과 여러 줄 커밋 메시지가 일부러 들어 있다
+  - 완료 기준: `tests/e2e/test_activities_p0.py`가 skip에서 통과로 바뀐다. 워커가 push를 `IGNORED`로 기록하는 동안(M1)은 skip
+  - LINKED가 아닌 repo의 이벤트는 저장하지 않는다 (수신부 e2e가 미등록 repo의 push를 보낸다)
 - P1: backfill/reconcile (T10), 공개 스냅샷 `WEB_BUCKET`의 `data/public/{summary,weekly,teams}.json` (업로드 전에 스키마 검증, T8)
 - P1: 관리자 파이프라인 화면용 큐/DLQ 수치를 DB에 기록 (api는 AWS에 접근 못 함, [결정 0002](../../docs/decisions/0002-container-credentials.md))
 

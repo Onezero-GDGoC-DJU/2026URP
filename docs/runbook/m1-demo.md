@@ -51,6 +51,8 @@ SELECT delivery_id, event, status, processed_at FROM processed_deliveries ORDER 
 
 ## 실제 GitHub App/AWS 시연 순서
 
+자동으로 판정할 수 있는 항목은 아래 [`sgd check m1`](#자동-점검-sgd-check-m1-a)로 확인한다.
+
 1. A가 Webhook URL, App 설치 링크, 배포 버전을 확인한다. App 키와 비밀값은 기존 SSM 주입 경로만 사용한다.
 2. 외부 계정에서 App 설치 링크를 열고 테스트 저장소를 선택해 설치한다.
 3. Recent Deliveries에서 해당 `installation` delivery ID와 HTTP 2xx를 확인한다.
@@ -73,3 +75,45 @@ S3 원본, 큐 상태, DB 결과, API 응답, Billing 화면을 증빙으로 남
 | 변경/중복 | 추가·제거 반영, 동일 delivery 중복 0 | delivery ID와 DB 조회 결과 |
 | 조회 | 관리자 토큰 검사, 설치와 repo 목록 반환 | API 응답 |
 | 운영 | 잘못된 서명 저장 0, DLQ 0, 비용/예산 확인 | A 확인 및 증빙 |
+
+## 자동 점검: `sgd check m1` (A)
+
+`sgd check m1`이 시연 기준 7개 중 자동으로 판정할 수 있는 것을 실제로 보내고 조회해서 판정한다. 결과 표는 `.sgd/evidence/m1-<시각>-<대상>.md`에 남는다 (커밋 안 됨). 증빙 PDF 13·16번에 붙인다.
+
+| # | 항목 | 판정 방법 |
+| --- | --- | --- |
+| 1 | 설치 링크 | 수동. 팀 외부 계정으로 설치 |
+| 2 / T7 | 서명 검증 | 잘못된 서명으로 전송 → 401, S3 원본 0건 |
+| T1 | 수신 | 정상 서명 → 2xx, 10초 이내, S3 원본 1건 |
+| 3 / T2 | 등록 | fixture 설치(가짜 ID) → 60초 안에 installations ACTIVE, repos LINKED 2개. `--installation`이면 실제 설치도 확인 |
+| 5 / T5 | 재전송 | 같은 delivery 2회 재전송 → processed_deliveries 1행, 행 수 그대로 |
+| 4 | repo 변경 | repo 추가/제거 fixture → LINKED / UNLINKED |
+| 6 | 조회 | `GET /api/installations`: 토큰 없으면 401/403, 관리자 토큰이면 200이고 위 설치가 목록에 있음 |
+| T5 | DLQ | 0건 |
+| 7 | 비용 | aws: Budgets 개수 자동 확인, Billing 화면은 수동 캡처 |
+
+결과 값: `통과`, `실패`, `구현 대기`(B/C 구현 전이거나 AWS 자원이 아직 없음), `수동 확인`, `해당 없음`. `실패`가 하나라도 있으면 종료 코드 1.
+
+### 순서
+
+**전날 (11/4)**
+1. `sgd use local` → `sgd up` → `sgd check m1`: B 워커와 C API가 들어온 상태에서 `구현 대기` 없이 통과하는지 확인
+2. AWS가 준비됐으면 `sgd use aws` → `sgd check m1`. 준비가 안 됐으면 명세 6-1 마지막 줄대로 로컬 Postgres와 로컬 워커로 시연한다
+
+**당일**
+1. `sgd check m1`: 시연 전 점검 (가짜 설치로 전체 흐름 확인. aws 대상이면 끝나고 가짜 행을 지운다)
+2. 팀 외부 계정이 설치 링크로 App을 설치하고 repo를 선택한다 (#1)
+3. App 설정 → Advanced → Recent Deliveries에서 `installation` 이벤트가 202인지 확인하고, payload의 `installation.id`를 확인한다
+4. `sgd check m1 --installation <id>`: 실제 설치가 DB와 API에 들어왔는지 확인 (#3, #6)
+5. 설치한 계정이 repo를 하나 추가하거나 제거한다 → `sgd check m1 --installation <id>`를 다시 실행해 LINKED repo 수가 바뀌었는지 확인 (#4)
+6. 캡처: S3 raw 객체, SQS/DLQ 0건, DB 조회 결과(아래), Billing 당일 0원과 Budgets
+
+### DB 화면 캡처
+
+- local: `sgd db psql` → `select * from installations; select * from repos;`
+- aws: RDS는 VPC 내부라 PC에서 직접 접속할 수 없다. `sgd check m1 --installation <id>`의 결과 표를 쓰거나, Session Manager로 EC2에 접속해 조회한다. `sgd check`는 EC2에서 SSM Run Command로 일회용 `postgres:17-alpine` 컨테이너를 띄워 조회한다 (비밀번호는 EC2의 `/opt/sgd/secrets/`에서만 읽고 출력하지 않는다)
+
+### 주의
+
+- aws 대상의 `sgd check m1`은 운영 수신부로 가짜 설치 이벤트를 보낸다. 가짜 ID는 900000000~999999999 범위이고, 끝에 installations/repos 행을 지운다. 남기려면 `--keep`. S3 원본은 90일 수명주기로 지워진다.
+- aws 대상의 DB 조회(SSM Run Command → EC2 → RDS)는 11/3 첫 apply 뒤 확인했다. 테이블이 없으면(worker 배포 전) 결과는 `구현 대기`.

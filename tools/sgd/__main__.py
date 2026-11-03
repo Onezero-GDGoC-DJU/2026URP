@@ -6,6 +6,7 @@
   sgd status                  대상 상태
   sgd test [unit|e2e|all]     테스트 (기본 all). --target으로 일회성 지정 가능
   sgd send <fixture> [...]    샘플 이벤트 전송 (예: sgd send installation.created)
+  sgd check m1 [--installation <id>]  M1 시연 기준(명세 6-2) 점검 + 증빙 표(.sgd/evidence/)
   sgd down [-v]               로컬 스택 종료 (-v: DB 데이터까지 삭제)
   sgd logs [서비스] [-f]       로컬 로그
   sgd web deploy [폴더]        SPA 빌드(기본 web/dist)를 S3 web에 올림 (aws면 CloudFront 무효화)
@@ -22,7 +23,7 @@ import json
 import subprocess
 import sys
 
-from . import aws, config, db, local, web
+from . import aws, check, config, db, local, web
 from .targets import TargetNotReady, load_target, local_target
 from .util import Abort, _c, ask, fail, info, ok, title, warn
 
@@ -158,6 +159,7 @@ def menu():
         print(f"   5) 대상 전환 → {'aws' if target == 'local' else 'local'}")
         print("   6) 로컬 로그 보기")
         print("   7) 로컬 스택 종료")
+        print("   8) M1 시연 점검 (명세 6-2)")
         print("   0) 나가기")
         choice = ask("번호")
         try:
@@ -180,6 +182,8 @@ def menu():
                 local.logs()
             elif choice == "7":
                 local.down()
+            elif choice == "8":
+                check.m1(target)
             elif choice in ("0", "q", ""):
                 return
         except Abort as e:
@@ -211,6 +215,12 @@ def build_parser():
     s.add_argument("--event")
     s.add_argument("--delivery")
     s.add_argument("--bad-signature", action="store_true")
+    c = sub.add_parser("check")
+    csub = c.add_subparsers(dest="check_cmd", required=True)
+    s = csub.add_parser("m1")
+    s.add_argument("--target", choices=config.TARGETS)
+    s.add_argument("--installation", type=int, help="실제 설치 ID (시연 때 App 설치 후)")
+    s.add_argument("--keep", action="store_true", help="aws: fixture로 만든 가짜 설치 행을 지우지 않음")
     s = sub.add_parser("down"); s.add_argument("-v", "--volumes", action="store_true")
     w = sub.add_parser("web")
     wsub = w.add_subparsers(dest="web_cmd", required=True)
@@ -248,6 +258,8 @@ def main(argv=None):
             cmd_test(target, args.kind, ["-k", args.k] if args.k else None)
         elif args.cmd == "send":
             cmd_send(target, args.fixture, args.event, args.delivery, args.bad_signature)
+        elif args.cmd == "check":
+            check.m1(target, args.installation, args.keep)
         elif args.cmd == "down":
             local.down(args.volumes)
         elif args.cmd == "logs":

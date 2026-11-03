@@ -1,4 +1,8 @@
-"""수신부 E2E (명세 6-1, 점검조건 T1·T7). local과 aws에서 같은 테스트를 실행한다."""
+"""수신부 E2E (명세 6-1, 점검조건 T1·T7). local과 aws에서 같은 테스트를 실행한다.
+
+저장까지 가는 테스트는 등록되지 않은 repo의 push를 보낸다. 워커는 이것을 DB에 남기지 않아야 하므로
+aws 대상에서 실행해도 운영 DB에 가짜 설치가 생기지 않는다 (M1: IGNORED, P0: 미등록 repo라 무시).
+"""
 
 import hashlib
 import hmac
@@ -15,7 +19,7 @@ def test_T1_valid_webhook_is_accepted_and_raw_stored(target, s3):
     SQS 1건은 워커가 바로 소비하므로 여기서는 확인하지 않는다 (DB 테스트와 워커 로그로 확인).
     """
     started = now_utc()
-    status, body, delivery, elapsed = target.send(body_of(load_fixture("installation.created")), "installation")
+    status, body, delivery, elapsed = target.send(body_of(load_fixture("push")), "push")
     assert 200 <= status < 300, body
     assert elapsed < 10, f"응답 {elapsed:.1f}s (기준 10초, Cold Start 포함)"
     assert len(raw_exists(s3, target.raw_bucket, delivery, started)) == 1
@@ -52,10 +56,10 @@ def test_ping_is_acknowledged_without_storing(target, s3):
 
 def test_redelivery_keeps_single_raw_object(target, s3):
     """재전송(같은 delivery_id)은 S3 원본을 덮어써 1개만 남는다. DB 중복 방지는 test_pipeline_db에서 확인."""
-    body = body_of(load_fixture("installation_repositories.added"))
+    body = body_of(load_fixture("push"))
     started = now_utc()
-    s1, _, delivery, _ = target.send(body, "installation_repositories")
-    s2, _, _, _ = target.send(body, "installation_repositories", delivery=delivery)
+    s1, _, delivery, _ = target.send(body, "push")
+    s2, _, _, _ = target.send(body, "push", delivery=delivery)
     assert (s1, s2) == (202, 202)
     assert len(raw_exists(s3, target.raw_bucket, delivery, started)) == 1
 
