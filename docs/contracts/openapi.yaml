@@ -401,11 +401,162 @@ paths:
     get:
       tags: [admin]
       x-stage: P1
-      summary: 전체 현황 (ADMIN, PROFESSOR)
-      security: [{ session: [] }]
+      summary: 전체 현황 (ADMIN, PROFESSOR). 전체 합계와 최근 12주 주간 활동
+      description: |
+        관리자 통계 경로(overview, repos, repos/{repo_id})는 인증과 집계 기준이 같다.
+        - `Authorization: Bearer`가 있으면 M1 임시 관리자 토큰으로만 판단한다. 맞으면 통과, 틀리면(ADMIN_TOKEN 미설정 포함) 세션이 있어도 403.
+          Bearer 형식이 아니면 토큰이 없는 것으로 본다.
+        - 토큰이 없으면 `session` 쿠키를 본다. 세션이 없거나 만료/위조면 401, role이 ADMIN/PROFESSOR가 아니면 403.
+        - DB 테이블이 없거나(worker 마이그레이션 전) DB에 연결할 수 없으면 503.
+        - 활동 시각 `occurred_at`은 커밋은 커밋 시각, PR/이슈는 생성 시각이다.
+        - 주간 집계(`weekly`)는 `occurred_at`이 지금부터 12주(84일) 이내인 활동을 서울 시간 월요일 시작 주로 묶는다.
+          오래된 주부터 나오고, 활동이 없는 주는 빠지며, 가장 오래된 주는 일부 기간만 들어갈 수 있다.
+      security:
+        - adminToken: []
+        - session: []
       responses:
-        "200": { description: 현황, content: { application/json: { schema: { type: object } } } }
+        "200":
+          description: 현황
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [totals, weekly]
+                properties:
+                  totals:
+                    description: 활동 수는 저장된 활동 전체를 센다 (repo 상태와 무관)
+                    allOf:
+                      - { $ref: "#/components/schemas/Counts" }
+                      - type: object
+                        required: [installations, repos, prs_merged, issues_closed, contributors, last_activity_at]
+                        properties:
+                          installations: { type: integer, minimum: 0, description: ACTIVE 설치 수 }
+                          repos: { type: integer, minimum: 0, description: LINKED repo 수 }
+                          prs_merged: { type: integer, minimum: 0, description: "state = merged인 PR 수" }
+                          issues_closed: { type: integer, minimum: 0, description: "state = closed인 이슈 수" }
+                          contributors: { type: integer, minimum: 0, description: "서로 다른 작성자 수. actor_login(없으면 actor_github_id) 기준, 둘 다 없으면 제외" }
+                          last_activity_at: { type: [string, "null"], format: date-time, description: "가장 최근 occurred_at. 활동이 없으면 null" }
+                  weekly:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: "#/components/schemas/Counts" }
+                        - type: object
+                          required: [week_start, active_repos]
+                          properties:
+                            week_start: { type: string, format: date, description: "주 시작일 (월요일, 서울 시간)" }
+                            active_repos: { type: integer, minimum: 0, description: 그 주에 활동이 있는 repo 수 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/admin/repos:
+    get:
+      tags: [admin]
+      x-stage: P1
+      summary: 저장소별 통계 목록 (ADMIN, PROFESSOR). 등록된 모든 repo와 repo별 Commit/PR/Issue/참여자/최근 활동
+      description: |
+        명세 8장 표에 없는 관리자 조회 경로다. 인증, 503, 활동 시각 기준은 `GET /api/admin/overview`와 같다.
+        최근 활동 순(활동이 없는 repo는 뒤), 같으면 `full_name` 순이고 페이지 나눔은 없다.
+        `status`가 RepoStatus 값이 아니면 400 `invalid_status`, `team_id`가 정수가 아니면 400 `invalid_request`.
+      security:
+        - adminToken: []
+        - session: []
+      parameters:
+        - name: status
+          in: query
+          description: 없으면 LINKED, UNLINKED 모두
+          schema: { $ref: "#/components/schemas/RepoStatus" }
+        - name: team_id
+          in: query
+          description: 설치에 연결된 팀(installations.team_id)으로 거른다. 팀이 없는 설치의 repo는 빠진다
+          schema: { type: integer, format: int64 }
+        - name: program_id
+          in: query
+          description: 사업·프로그램(제안 단계, 계약 미확정). 아직 저장하지 않으므로 받기만 하고 무시한다 (값과 상관없이 같은 결과)
+          schema: { type: string }
+      responses:
+        "200":
+          description: 저장소 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminRepoStats" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/admin/repos/{repo_id}:
+    get:
+      tags: [admin]
+      x-stage: P1
+      summary: 저장소 하나의 통계 (ADMIN, PROFESSOR). 목록 항목에 주간 활동, 참여자별 합계, 최근 활동 30건을 더한 것
+      description: |
+        명세 8장 표에 없는 관리자 조회 경로다. 인증, 503, 활동 시각과 주간 집계 기준은 `GET /api/admin/overview`와 같다.
+        repos에 없는 repo_id면 404 (UNLINKED repo도 조회된다). repo_id가 정수가 아니면 400 `invalid_request`.
+      security:
+        - adminToken: []
+        - session: []
+      parameters:
+        - { name: repo_id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "200":
+          description: 저장소 통계
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/AdminRepoStats" }
+                  - type: object
+                    required: [weekly, by_actor, recent]
+                    properties:
+                      weekly:
+                        type: array
+                        description: 최근 12주 주간 활동 (overview와 같은 기준)
+                        items:
+                          allOf:
+                            - { $ref: "#/components/schemas/Counts" }
+                            - type: object
+                              required: [week_start]
+                              properties:
+                                week_start: { type: string, format: date, description: "주 시작일 (월요일, 서울 시간)" }
+                      by_actor:
+                        type: array
+                        description: 작성자별 전체 기간 합계. 활동 수(세 종류 합)가 많은 순, 같으면 login 순
+                        items:
+                          allOf:
+                            - { $ref: "#/components/schemas/Counts" }
+                            - type: object
+                              required: [login, last_activity_at]
+                              properties:
+                                login: { type: string, description: "actor_login. actor_login이 없는 활동은 `(GitHub 계정 미연결)` 한 행으로 묶는다" }
+                                last_activity_at: { type: string, format: date-time }
+                      recent:
+                        type: array
+                        maxItems: 30
+                        description: 최근 활동 최대 30건, occurred_at 최신순
+                        items:
+                          type: object
+                          required: [kind, ref, actor_login, title, state, occurred_at, url]
+                          properties:
+                            kind: { $ref: "#/components/schemas/ActivityKind" }
+                            ref: { type: string, description: "COMMIT: SHA, PR/ISSUE: 번호" }
+                            actor_login: { type: [string, "null"] }
+                            title: { type: [string, "null"], description: 커밋은 메시지 첫 줄 }
+                            state: { type: [string, "null"], description: "PR: open/closed/merged, ISSUE: open/closed, COMMIT: null" }
+                            occurred_at: { type: string, format: date-time }
+                            url: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /api/admin/teams/{id}:
     patch:
@@ -504,6 +655,9 @@ components:
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     NotFound:
       description: 없음
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    ServiceUnavailable:
+      description: "DB를 쓸 수 없음. `error`는 db_not_ready(테이블 없음, worker 마이그레이션 전) 또는 db_unavailable(연결 실패)"
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   schemas:
@@ -629,3 +783,35 @@ components:
         commits: { type: integer, minimum: 0 }
         prs: { type: integer, minimum: 0 }
         issues: { type: integer, minimum: 0 }
+
+    AdminRepoStats:
+      description: |
+        관리자 저장소 통계 한 행 (GET /api/admin/repos 항목, GET /api/admin/repos/{repo_id} 본문).
+        팀은 설치(installations.team_id) 기준이고, 활동 수는 그 repo에 저장된 활동 전체다.
+        모든 키가 항상 온다 (값이 null일 수 있는 키 포함).
+      allOf:
+        - { $ref: "#/components/schemas/Counts" }
+        - type: object
+          required: [repo_id, full_name, is_private, status, installation_id, project_id,
+                     account_login, account_type, installation_status, installed_at, team_id, team_name, program_name,
+                     commits_7d, prs_open, prs_merged, issues_open, contributors, last_activity_at]
+          properties:
+            repo_id: { type: integer, format: int64 }
+            full_name: { type: string }
+            is_private: { type: boolean }
+            status: { $ref: "#/components/schemas/RepoStatus" }
+            installation_id: { type: integer, format: int64 }
+            project_id: { type: [integer, "null"], format: int64 }
+            account_login: { type: string, description: 설치 계정 }
+            account_type: { type: string, enum: [User, Organization] }
+            installation_status: { $ref: "#/components/schemas/InstallationStatus" }
+            installed_at: { type: string, format: date-time }
+            team_id: { type: [integer, "null"], format: int64, description: 설치에 연결된 팀이 없으면 null }
+            team_name: { type: [string, "null"] }
+            program_name: { type: [string, "null"], description: "사업·프로그램 이름. 프로그램을 아직 저장하지 않아 지금은 항상 null" }
+            commits_7d: { type: integer, minimum: 0, description: "occurred_at이 지금부터 7일 이내인 커밋 수" }
+            prs_open: { type: integer, minimum: 0, description: "state = open인 PR 수" }
+            prs_merged: { type: integer, minimum: 0, description: "state = merged인 PR 수" }
+            issues_open: { type: integer, minimum: 0, description: "state = open인 이슈 수" }
+            contributors: { type: integer, minimum: 0, description: "서로 다른 작성자 수. actor_login(없으면 actor_github_id) 기준, 둘 다 없으면 제외" }
+            last_activity_at: { type: [string, "null"], format: date-time, description: "가장 최근 occurred_at. 활동이 없으면 null" }
