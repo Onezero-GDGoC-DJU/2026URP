@@ -183,9 +183,12 @@ def m1(target_name, installation=None, keep=False):
             add(no, item, WAIT, why)
         if installation:
             add("3", f"실제 설치 {installation}", WAIT, why)
+        _check_api(t, add, None, repo_ids, installation)
     else:
         try:
             _check_db(t, db, sqs, add, iid, repo_ids, created, delivery, sent_at, installation)
+            # aws는 아래 finally에서 fixture 행을 지우므로, 조회 API(#6)는 지우기 전에 확인한다
+            _check_api(t, add, iid, repo_ids, installation)
         finally:
             if t.name == "aws" and not keep:
                 # P0부터 activities가 repos를 참조한다 (가짜 repo에는 보통 활동이 없지만 FK 때문에 먼저 지운다)
@@ -197,9 +200,7 @@ def m1(target_name, installation=None, keep=False):
                 info(f"fixture 설치 {iid} 행 삭제 (aws, --keep이면 남김)")
             db.close()
 
-    _check_api(t, add, iid if db else None, repo_ids, installation)
-
-    dlq = sqs.get_queue_attributes(QueueUrl=t.dlq_url, AttributeNames=["ApproximateNumberOfMessages"])
+    dlq =sqs.get_queue_attributes(QueueUrl=t.dlq_url, AttributeNames=["ApproximateNumberOfMessages"])
     n = dlq["Attributes"]["ApproximateNumberOfMessages"]
     add("T5", "DLQ", PASS if n == "0" else FAIL, f"DLQ {n}건")
 

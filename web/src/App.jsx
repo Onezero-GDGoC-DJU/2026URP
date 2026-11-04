@@ -85,7 +85,18 @@ const MENUS = {
     ['/admin/banners', '배너 관리'],
     ['/admin/audit', '감사 기록'],
   ],
+  // 교수: 통계 열람만 (API STATS_ROLES와 같음)
+  PROFESSOR: [
+    ['/admin', '전체 repo 통계'],
+    ['/guide/install', '설치 가이드'],
+  ],
 }
+
+// /admin(통계)을 볼 수 있는 역할. 나머지 /admin/* 관리 화면은 ADMIN만
+const STATS_ROLES = ['ADMIN', 'PROFESSOR']
+
+// /auth/github/callback이 돌려보내는 ?login= 결과 (api app.py)
+const LOGIN_RESULT = new URLSearchParams(window.location.search).get('login')
 
 const EMPTY_BANNER = {
   id: null,
@@ -226,8 +237,14 @@ export default function App() {
   const [loginChecked, setLoginChecked] = useState(false)
   const [previewRole, setPreviewRole] = useState('')
 
-  const [message, setMessage] = useState('')
-  const [error, setError] = useState('')
+  const [message, setMessage] = useState(
+    LOGIN_RESULT === 'cancelled' ? 'GitHub 로그인을 취소했습니다.' : ''
+  )
+  const [error, setError] = useState(
+    LOGIN_RESULT === 'failed'
+      ? 'GitHub 로그인에 실패했습니다. 다시 시도하고, 계속 실패하면 운영자에게 알려 주세요.'
+      : ''
+  )
   const [busy, setBusy] = useState(false)
 
   const [banners, setBanners] = useState([DEFAULT_BANNER])
@@ -262,6 +279,8 @@ export default function App() {
   const [adminRepos, setAdminRepos] = useState([])
   const [selectedAdminRepo, setSelectedAdminRepo] = useState('')
   const [adminRepoDetail, setAdminRepoDetail] = useState(null)
+  // 같은 저장소를 다시 누르면 상세를 다시 불러온다 (시연 중 새 활동 확인)
+  const [adminRepoReload, setAdminRepoReload] = useState(0)
   const [adminPrograms, setAdminPrograms] = useState([])
   const [adminTeams, setAdminTeams] = useState([])
   const [adminBanners, setAdminBanners] = useState([])
@@ -352,7 +371,7 @@ export default function App() {
       setPreviewRole('')
 
       if (window.location.pathname === '/') {
-        if (result.user?.role === 'ADMIN') {
+        if (STATS_ROLES.includes(result.user?.role)) {
           window.history.replaceState({}, '', '/admin')
           setPath('/admin')
         } else if (result.user?.role === 'STUDENT') {
@@ -412,13 +431,17 @@ export default function App() {
     setInstallations(getItems(result))
   }
 
-  async function refreshAdmin() {
+  async function refreshAdmin(currentRole) {
     const endpoints = [
       ['/api/admin/overview', setOverview],
-      ['/api/admin/programs', setAdminPrograms],
-      ['/api/admin/teams', setAdminTeams],
-      ['/api/admin/banners', setAdminBanners],
-      ['/api/admin/audit', setAuditLogs],
+      ...(currentRole === 'ADMIN'
+        ? [
+            ['/api/admin/programs', setAdminPrograms],
+            ['/api/admin/teams', setAdminTeams],
+            ['/api/admin/banners', setAdminBanners],
+            ['/api/admin/audit', setAuditLogs],
+          ]
+        : []),
     ]
 
     await Promise.all(
@@ -466,7 +489,7 @@ export default function App() {
       setMessage(successText)
 
       if (role === 'ADMIN') {
-        await refreshAdmin()
+        await refreshAdmin(role)
       } else {
         const updatedSession = await refreshSession()
         await refreshTeams(updatedSession)
@@ -505,6 +528,12 @@ export default function App() {
     }
 
     window.addEventListener('popstate', handleBack)
+
+    // 로그인 결과 안내는 한 번만 (새로고침하면 다시 뜨지 않게 주소에서 뺌)
+    if (LOGIN_RESULT) {
+      window.history.replaceState({}, '', window.location.pathname)
+    }
+
     refreshSession()
 
     return () => {
@@ -613,9 +642,8 @@ export default function App() {
       !isPreview
     ) {
       // 주소창의 installation_id를 읽지 않습니다.
-      refreshInstallations().catch((err) => {
-        setError(err.message)
-      })
+      // /api/installations/mine이 아직 없으면(404) 공개 설치 완료 화면을 그대로 보여 준다
+      refreshInstallations().catch(() => {})
     }
   }, [path, role, isPreview])
 
@@ -696,15 +724,15 @@ export default function App() {
     isPreview,
   ])
 
-  // ADMIN 데이터
+  // ADMIN·PROFESSOR 데이터 (통계)
   useEffect(() => {
-    if (role !== 'ADMIN' || isPreview) return
+    if (!STATS_ROLES.includes(role) || isPreview) return
 
-    refreshAdmin().catch(() => {})
+    refreshAdmin(role).catch(() => {})
   }, [role, isPreview])
 
   useEffect(() => {
-    if (role !== 'ADMIN' || isPreview) return
+    if (!STATS_ROLES.includes(role) || isPreview) return
 
     const params = new URLSearchParams()
 
@@ -729,7 +757,7 @@ export default function App() {
   ])
 
   useEffect(() => {
-    if (role !== 'ADMIN' || isPreview || !selectedAdminRepo) {
+    if (!STATS_ROLES.includes(role) || isPreview || !selectedAdminRepo) {
       return
     }
 
@@ -749,7 +777,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [selectedAdminRepo, role, isPreview])
+  }, [selectedAdminRepo, adminRepoReload, role, isPreview])
 
   function renderPublicTeams() {
     return (
@@ -853,7 +881,7 @@ export default function App() {
               role === 'PUBLIC'
                 ? githubLogin()
                 : navigate(
-                    role === 'ADMIN'
+                    STATS_ROLES.includes(role)
                       ? '/admin'
                       : '/student'
                   )
@@ -1710,8 +1738,15 @@ export default function App() {
                 key="repo"
                 className="link-button"
                 onClick={() => {
-                  setAdminRepoDetail(null)
-                  setSelectedAdminRepo(String(repo.repo_id))
+                  const id = String(repo.repo_id)
+
+                  if (id === selectedAdminRepo) {
+                    setAdminRepoReload((count) => count + 1)
+                  } else {
+                    setAdminRepoDetail(null)
+                    setSelectedAdminRepo(id)
+                  }
+
                   document
                     .getElementById('admin-repo-detail')
                     ?.scrollIntoView({ behavior: 'smooth' })
@@ -2423,7 +2458,15 @@ export default function App() {
       )
     }
 
-    if (session?.consent_required) {
+    // 동의 안내는 학생 화면에만. 공개 화면(설치 가이드, 설치 완료 등)은 그대로 보여 준다
+    const publicPage = [
+      '/',
+      '/guide/install',
+      '/teams/public',
+      '/install/complete',
+    ].includes(path)
+
+    if (session?.consent_required && !publicPage) {
       return renderConsent()
     }
 
@@ -2444,7 +2487,12 @@ export default function App() {
       /^\/teams\/\d+$/.test(path) ||
       /^\/projects\/\d+$/.test(path)
 
-    if (adminOnly && role !== 'ADMIN') {
+    const allowed =
+      path === '/admin'
+        ? STATS_ROLES.includes(role)
+        : role === 'ADMIN'
+
+    if (adminOnly && !allowed) {
       return (
         <Panel title={
           role === 'PUBLIC'
@@ -2475,7 +2523,7 @@ export default function App() {
     }
 
     if (path === '/install/complete') {
-      return role === 'STUDENT'
+      return role === 'STUDENT' && installations.length > 0
         ? renderInstallComplete()
         : renderInstallDone()
     }
@@ -2538,7 +2586,7 @@ export default function App() {
           </button>
 
           <nav className="navigation">
-            {MENUS[role].map(([url, label]) => (
+            {(MENUS[role] || MENUS.PUBLIC).map(([url, label]) => (
               <button
                 key={url}
                 className={

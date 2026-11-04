@@ -48,6 +48,9 @@ def test_installations_requires_admin_token(real_api, target):
 
 def test_installations_lists_registered_installation(real_api, target, request):
     """#6: 설치 이벤트 → 워커 저장 → GET /api/installations에 설치와 repo가 보인다."""
+    if target.name == "aws":
+        # 지우는 단계가 없어 가짜 설치·repo가 운영 DB에 남고 /admin 통계에 보인다
+        pytest.skip("aws: 운영에 가짜 설치가 남음 → 'sgd check m1 --target aws'(확인 후 fixture 삭제)로 확인")
     if target.db:
         request.getfixturevalue("db")  # 로컬: M1 테이블이 없으면(워커 미구현) skip
     if not target.admin_token:

@@ -18,7 +18,7 @@
 | Homepage URL | 지금: `https://github.com/Onezero-GDGoC-DJU` → CloudFront 생성 후 `sgd aws show github`의 Homepage URL |
 | Callback URL | CloudFront 생성 후 `https://<CloudFront>/auth/github/callback` 하나만 둔다 (11/3 적용). 로컬 로그인 개발은 아래 개인 개발용 App 사용 |
 | Expire user authorization tokens | ✔ (기본값 유지. 사용자 토큰 8시간 만료, 명세 8장) |
-| Request user authorization (OAuth) during installation | ☐ (로그인 구현 후 ON, 명세 5장) |
+| Request user authorization (OAuth) during installation | ☐ (11/4: 꺼 둔다. 켜면 Setup URL을 쓸 수 없고 설치 직후 GitHub 권한 승인 화면이 한 번 더 나와 설치 가이드와 달라짐. 켜도 api는 설치 완료 화면으로 보냄. 켤지는 명세 5장 기준으로 3인이 정함) |
 | Enable Device Flow | ☐ |
 | Setup URL | CloudFront 생성 후 `https://<CloudFront>/install/complete`. 지금은 비움 |
 | Redirect on update | ✔ (Setup URL을 넣을 때) |

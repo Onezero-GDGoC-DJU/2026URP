@@ -8,12 +8,16 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
+import re
 import secrets
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+log = logging.getLogger("api")
 
 SESSION_COOKIE = "session"
 STATE_COOKIE = "oauth_state"
@@ -112,21 +116,40 @@ def _request(url, data=None, headers=None):
         return json.loads(response.read())
 
 
+def code_name(value):
+    """GitHub 오류 코드(access_denied, incorrect_client_credentials 등)를 로그용으로. 형식이 다르면 'other'."""
+    return value if isinstance(value, str) and re.fullmatch(r"[a-z0-9_]{1,64}", value) else "other"
+
+
+def _failed(stage, reason):
+    # 원인 코드만 남긴다. code, 토큰, client secret은 로그에 쓰지 않는다.
+    log.warning("github login failed", extra={"fields": {"stage": stage, "reason": reason}})
+
+
 def github_user(code):
-    """code → 사용자 토큰 → GET /user. 토큰은 여기서만 쓰고 버린다. 실패하면 None."""
+    """code → 사용자 토큰 → GET /user. 토큰은 여기서만 쓰고 버린다. 실패하면 None (원인은 로그)."""
     client_id, client_secret = github_client()
     try:
-        token = _request("https://github.com/login/oauth/access_token", urllib.parse.urlencode({
+        answer = _request("https://github.com/login/oauth/access_token", urllib.parse.urlencode({
             "client_id": client_id, "client_secret": client_secret, "code": code,
             "redirect_uri": f"{public_base_url()}/auth/github/callback",
-        }).encode()).get("access_token")
+        }).encode())
+        token = answer.get("access_token") if isinstance(answer, dict) else None
         if not token:
+            # 예: incorrect_client_credentials(SSM client secret 틀림), redirect_uri_mismatch(Callback URL 틀림),
+            #     bad_verification_code(code 만료·재사용)
+            _failed("access_token", code_name(answer.get("error") if isinstance(answer, dict) else None))
             return None
         user = _request("https://api.github.com/user", headers={
             "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28"})
-    except (urllib.error.URLError, TimeoutError, ValueError):
+    except urllib.error.HTTPError as e:
+        _failed("http", e.code)
         return None
-    if type(user.get("id")) is not int or not isinstance(user.get("login"), str):
+    except (urllib.error.URLError, TimeoutError, ValueError) as e:
+        _failed("network", type(e).__name__)
+        return None
+    if not isinstance(user, dict) or type(user.get("id")) is not int or not isinstance(user.get("login"), str):
+        _failed("user", "unexpected_response")
         return None
     return {"github_id": user["id"], "login": user["login"]}
