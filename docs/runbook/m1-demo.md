@@ -17,7 +17,7 @@ B의 워커, M1 마이그레이션, Docker 이미지는 `backend/worker/`와 `ba
 | A | 조직 소유 Public GitHub App, Webhook URL/secret, read-only 권한, App ID와 SSM App 키 | [GitHub App](github-app.md) |
 | B/C | 구현 PR 검토·병합 후 릴리스 이미지 생성, GHCR 공개 여부 확인 | [배포](deploy.md) |
 | A | 승인된 버전으로 워커 배포, DB/큐 접근과 컨테이너 로그 확인 | [배포](deploy.md) |
-| C | 임시 관리자 토큰을 검사하는 `GET /api/installations` 구현 | [API README](../../backend/api/README.md) |
+| A | 임시 관리자 토큰을 검사하는 `GET /api/installations` 구현 (완료) | [API README](../../backend/api/README.md) |
 | A/B | 시연용 저장소와 외부 설치 계정 확보 | 명세 6-2 |
 
 AWS 자원 생성/변경과 배포는 A가 기존 runbook에 따라 진행한다. B는 워커 이미지와 DB 결과를 확인한다.
