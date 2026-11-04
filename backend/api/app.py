@@ -195,18 +195,26 @@ def github_login(next: str | None = Query(default=None)):
 
 @app.get("/auth/github/callback")
 def github_callback(request: Request, code: str | None = None, state: str | None = None,
-                    error_code: str | None = Query(default=None, alias="error")):
+                    error_code: str | None = Query(default=None, alias="error"),
+                    setup_action: str | None = None, installation_id: str | None = None):
     saved = auth.unsign("state", request.cookies.get(auth.STATE_COOKIE, ""))
-    if error_code:  # 사용자가 승인을 취소함
-        response = RedirectResponse("/?login=cancelled", status_code=302)
+    if not state and (setup_action or installation_id):
+        # App 설정 "Request user authorization (OAuth) during installation"이 켜져 있으면 GitHub이 설치 직후
+        # Setup URL 대신 여기로 보낸다 (state 없음). 참가자는 로그인할 필요가 없으니 설치 완료 화면으로 보낸다.
+        log.info("install redirect", extra={"fields": {"setup_action": auth.code_name(setup_action)}})
+        response = RedirectResponse("/install/complete", status_code=302)
+    elif error_code:  # 사용자가 취소(access_denied)했거나 App 설정이 틀림 (redirect_uri_mismatch 등)
+        reason = auth.code_name(error_code)
+        log.warning("github login error", extra={"fields": {"error": reason}})
+        result = "cancelled" if reason == "access_denied" else "failed"
+        response = RedirectResponse(f"/?login={result}", status_code=302)
     elif not code or not state or not saved or not hmac.compare_digest(state, saved["s"]):
         return error(400, "invalid_state", "로그인 요청이 만료되었거나 올바르지 않습니다. 다시 로그인해 주세요.")
     elif auth.github_client() is None:
         return error(503, "github_disabled", "GitHub 로그인이 아직 설정되지 않았습니다.")
     else:
-        profile = auth.github_user(code)
+        profile = auth.github_user(code)  # 실패 원인(GitHub 오류 코드)은 auth가 로그에 남긴다
         if profile is None:
-            log.warning("github login failed")
             response = RedirectResponse("/?login=failed", status_code=302)
         else:
             user = query("""INSERT INTO users(github_id, login) VALUES (%s, %s)

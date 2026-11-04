@@ -47,6 +47,11 @@ IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080
 - 관리자 지정: `./sgd admin add <github-login> [--target aws]` (로그인 전에 지정해도 된다). 목록 `sgd admin list`, 해제 `sgd admin remove`
 - 관리자 API는 M1 관리자 토큰(`Authorization: Bearer`)으로도 조회할 수 있다 (점검용)
 - 로그인에는 `GITHUB_CLIENT_SECRET`(SSM `github-client-secret`)이 있어야 한다. 없으면 `/auth/github/login`이 503
+- 로그인 실패 원인은 api 로그의 `github login failed`/`github login error`에 GitHub 오류 코드로만 남는다 (code·토큰·secret은 남기지 않음).
+  `incorrect_client_credentials` = SSM client secret이 틀림, `redirect_uri_mismatch` = App의 Callback URL이 `PUBLIC_BASE_URL/auth/github/callback`과 다름,
+  `bad_verification_code` = code 만료·재사용. 웹은 `/?login=failed`(실패), `/?login=cancelled`(사용자가 취소)를 안내로 보여 준다
+- App 설정 "Request user authorization (OAuth) during installation"이 켜져 있어 설치 직후 state 없이 callback으로 오면 로그인하지 않고 `/install/complete`로 보낸다
+- PROFESSOR는 `/admin`(통계)만 볼 수 있다. 나머지 `/admin/*` 관리 화면은 ADMIN만
 
 ## P0 (11/19) 주의할 것
 

@@ -1,5 +1,8 @@
 """api 단위 테스트 (DB 없이). 실제 DB 흐름은 tests/e2e/test_api_contract.py."""
 
+import json
+import logging
+import urllib.error
 import urllib.parse
 from datetime import datetime, timezone
 
@@ -210,6 +213,73 @@ def test_admin_overview_with_admin_token(client, monkeypatch):
 def test_admin_repo_detail_not_found(client, monkeypatch):
     use_db(monkeypatch, FakeConn([], []))
     assert client.get("/api/admin/repos/999", headers=ADMIN).status_code == 404
+
+
+def test_install_redirect_without_state_goes_to_install_complete(client, monkeypatch):
+    """App 설정 'Request user authorization (OAuth) during installation'이 켜져 있으면 GitHub이 설치 직후
+    state 없이 callback으로 보낸다. 참가자는 로그인 없이 설치 완료 화면으로 가야 한다."""
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-client-secret")
+    monkeypatch.setattr(auth, "github_user", lambda code: pytest.fail("설치 리다이렉트에서 토큰 교환 금지"))
+    response = client.get("/auth/github/callback?code=c&installation_id=987&setup_action=install")
+    assert response.status_code == 302 and response.headers["location"] == "/install/complete"
+    assert auth.SESSION_COOKIE not in client.cookies
+
+
+@pytest.mark.parametrize("code, result", [("access_denied", "cancelled"),
+                                          ("redirect_uri_mismatch", "failed"),
+                                          ("<script>", "failed")])
+def test_callback_error_from_github(client, code, result):
+    response = client.get("/auth/github/callback", params={"error": code})
+    assert response.status_code == 302 and response.headers["location"] == f"/?login={result}"
+
+
+class Records(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+@pytest.fixture
+def api_log():
+    handler = Records()
+    logging.getLogger("api").addHandler(handler)
+    yield handler.records
+    logging.getLogger("api").removeHandler(handler)
+
+
+@pytest.mark.parametrize("answer, reason", [
+    ({"error": "incorrect_client_credentials", "error_description": "The client_id and/or client_secret"},
+     "incorrect_client_credentials"),
+    ({"error": "Bad Code!"}, "other"),
+    (["not", "a", "dict"], "other"),
+])
+def test_github_user_logs_only_the_error_code(client, monkeypatch, api_log, answer, reason):
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-client-secret")
+    monkeypatch.setattr(auth, "_request", lambda url, data=None, headers=None: answer)
+    assert auth.github_user("the-oauth-code") is None
+    assert [r.fields for r in api_log] == [{"stage": "access_token", "reason": reason}]
+    logged = json.dumps([r.getMessage() for r in api_log] + [r.fields for r in api_log])
+    assert "test-client-secret" not in logged and "the-oauth-code" not in logged
+
+
+def test_github_user_logs_http_status(client, monkeypatch, api_log):
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-client-secret")
+
+    def fake(url, data=None, headers=None):
+        if "access_token" in url:
+            return {"access_token": "gho_secret_token"}
+        raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, None)
+
+    monkeypatch.setattr(auth, "_request", fake)
+    assert auth.github_user("c") is None
+    assert [r.fields for r in api_log] == [{"stage": "http", "reason": 401}]
+    assert "gho_secret_token" not in json.dumps([r.fields for r in api_log])
 
 
 def test_login_disabled_while_client_secret_is_placeholder(client, monkeypatch):
