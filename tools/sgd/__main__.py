@@ -12,6 +12,8 @@
   sgd web deploy [폴더]        SPA 빌드(기본 web/dist)를 S3 web에 올림 (aws면 CloudFront 무효화)
   sgd db contract|reset|psql  로컬 DB: 계약 스키마 생성 / 비우기 / 접속
   sgd admin add|remove|list   관리자 지정 (GitHub 로그인 기준, --target aws 가능)
+  sgd app list                GitHub App이 설치된 계정 목록 (App 키는 SSM에서)
+  sgd app uninstall <번호>     그 설치를 App 소유자 권한으로 삭제 (계정 이름을 입력해 확인)
   sgd aws login               AWS 자격증명 입력
   sgd aws secret <이름> [파일]  비밀값 입력 (github-app-key, github-client-secret 등)
   sgd aws show github         GitHub App 설정에 넣을 주소 (Webhook, Callback, Setup)
@@ -24,7 +26,7 @@ import json
 import subprocess
 import sys
 
-from . import admin, aws, check, config, db, local, web
+from . import admin, app, aws, check, config, db, local, web
 from .targets import TargetNotReady, load_target, local_target
 from .util import Abort, _c, ask, fail, info, ok, title, warn
 
@@ -237,6 +239,10 @@ def build_parser():
     s.add_argument("--target", choices=config.TARGETS)
     s = msub.add_parser("remove"); s.add_argument("login"); s.add_argument("--target", choices=config.TARGETS)
     s = msub.add_parser("list"); s.add_argument("--target", choices=config.TARGETS)
+    g = sub.add_parser("app")
+    gsub = g.add_subparsers(dest="app_cmd", required=True)
+    gsub.add_parser("list")
+    s = gsub.add_parser("uninstall"); s.add_argument("installation_id", type=int); s.add_argument("--yes", action="store_true")
 
     a = sub.add_parser("aws")
     asub = a.add_subparsers(dest="aws_cmd", required=True)
@@ -291,6 +297,11 @@ def main(argv=None):
                 admin.remove(t, args.login)
             else:
                 admin.list_admins(t)
+        elif args.cmd == "app":
+            if args.app_cmd == "list":
+                app.list_installations()
+            else:
+                app.uninstall(args.installation_id, args.yes)
         elif args.cmd == "aws":
             if args.aws_cmd == "login":
                 aws.login()

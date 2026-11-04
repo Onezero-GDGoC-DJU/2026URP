@@ -41,9 +41,15 @@ IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080
 | `POST /auth/logout` | `X-CSRF-Token` 필요 |
 | `GET /api/me` | `user`, `teams`, `csrf_token`, `consent_required`(STUDENT만) |
 | `GET /api/admin/overview` | 전체 합계, 최근 12주 주간 활동 (ADMIN/PROFESSOR) |
-| `GET /api/admin/repos?status=` | 등록된 모든 저장소와 저장소별 Commit/PR/Issue/참여자/최근 활동 (**계약 미반영, 3인 승인 필요**) |
-| `GET /api/admin/repos/{repo_id}` | 저장소 하나의 주간 활동, 참여자별, 최근 30건 (**계약 미반영**) |
+| `GET /api/admin/repos?status=` | 등록된 모든 저장소와 저장소별 Commit/PR/Issue/참여자/최근 활동 |
+| `GET /api/admin/repos/{repo_id}` | 저장소 하나의 주간 활동, 참여자별, 최근 30건 |
+| `GET/POST /api/admin/programs`, `PATCH /api/admin/programs/{id}` | 사업·프로그램 목록(ADMIN·PROFESSOR), 추가·수정(ADMIN, CSRF). 같은 연도·사업명·프로그램명은 409 |
+| `PATCH /api/admin/repos/{repo_id}` | 저장소를 프로그램에 지정 `{"program_id": 3}` 또는 해제 `null` (ADMIN, CSRF). `/api/admin/repos?program_id=`로 거름 |
+| `GET /api/programs` | 모집 중인 프로그램 (로그인한 사용자) |
+| `GET /api/admin/audit` | 감사 기록 최근 200건 (ADMIN). 프로그램 추가·수정, 저장소 지정이 남는다 |
 
+- GitHub App 설치 정리: `./sgd app list`(설치된 계정 목록), `./sgd app uninstall <번호>`(App 소유자 권한으로 그 설치 삭제, 계정 이름을 입력해 확인).
+  App 키는 SSM `github-app-key`에서 읽어 메모리에서만 쓴다. 지우면 installation.deleted 이벤트로 저장소가 '제외됨'이 된다
 - 관리자 지정: `./sgd admin add <github-login> [--target aws]` (로그인 전에 지정해도 된다). 목록 `sgd admin list`, 해제 `sgd admin remove`
 - 관리자 API는 M1 관리자 토큰(`Authorization: Bearer`)으로도 조회할 수 있다 (점검용)
 - 로그인에는 `GITHUB_CLIENT_SECRET`(SSM `github-client-secret`)이 있어야 한다. 없으면 `/auth/github/login`이 503

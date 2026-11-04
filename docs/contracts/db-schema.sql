@@ -126,3 +126,18 @@ CREATE TABLE backfill_jobs (
     finished_at     timestamptz NULL
 );
 CREATE INDEX backfill_jobs_due_idx ON backfill_jobs (next_attempt_at) WHERE status = 'PENDING';
+
+-- 사업·프로그램 (11/4 관리 화면 요구사항: 연도별 사업·프로그램 관리, 프로그램별 통계)
+-- 지금은 참여자가 로그인하지 않으므로 관리자가 저장소마다 프로그램을 지정한다 (repos.program_id).
+-- 학생 흐름(P0: 팀·프로젝트)이 생기면 projects와의 관계는 그때 정한다.
+CREATE TABLE programs (
+    id         bigserial   PRIMARY KEY,
+    year       integer     NOT NULL CHECK (year BETWEEN 2000 AND 2100),
+    business   text        NOT NULL,                            -- 사업명 (예: SW중심대학)
+    name       text        NOT NULL,                            -- 프로그램명
+    is_open    boolean     NOT NULL DEFAULT true,               -- 모집 중
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (year, business, name)
+);
+ALTER TABLE repos ADD COLUMN program_id bigint NULL REFERENCES programs (id);
+CREATE INDEX repos_program_id_idx ON repos (program_id);

@@ -108,6 +108,14 @@ const LOGIN_RESULT = new URLSearchParams(window.location.search).get('login')
 // GitHub이 Setup URL로 돌려보낼 때 붙이는 값. 표시에만 쓰고 installation_id는 읽지 않는다
 const SETUP_ACTION = new URLSearchParams(window.location.search).get('setup_action')
 
+const EMPTY_PROGRAM = {
+  id: null,
+  year: new Date().getFullYear(),
+  business: '',
+  name: '',
+  is_open: true,
+}
+
 const EMPTY_BANNER = {
   id: null,
   title: '',
@@ -303,11 +311,7 @@ export default function App() {
   })
 
   const [programForm, setProgramForm] = useState({
-    id: null,
-    year: 2026,
-    business: '',
-    name: '',
-    is_open: true,
+    ...EMPTY_PROGRAM,
   })
 
   const [bannerForm, setBannerForm] = useState({
@@ -456,9 +460,9 @@ export default function App() {
   async function refreshAdmin(currentRole) {
     const endpoints = [
       ['/api/admin/overview', setOverview],
+      ['/api/admin/programs', setAdminPrograms],
       ...(currentRole === 'ADMIN'
         ? [
-            ['/api/admin/programs', setAdminPrograms],
             ['/api/admin/teams', setAdminTeams],
             ['/api/admin/banners', setAdminBanners],
             ['/api/admin/audit', setAuditLogs],
@@ -494,7 +498,7 @@ export default function App() {
       setMessage(
         '개발용 미리보기입니다. 실제 데이터는 저장되지 않습니다.'
       )
-      return
+      return false
     }
 
     setBusy(true)
@@ -516,8 +520,11 @@ export default function App() {
         const updatedSession = await refreshSession()
         await refreshTeams(updatedSession)
       }
+
+      return true
     } catch (err) {
       setError(err.message)
+      return false
     } finally {
       setBusy(false)
     }
@@ -1908,6 +1915,40 @@ export default function App() {
 
         {detail && (
           <>
+            <div className="form-grid">
+              <label>
+                사업·프로그램
+                <select
+                  value={detail.program_id ?? ''}
+                  disabled={role !== 'ADMIN' || busy}
+                  onChange={async (event) => {
+                    const value = event.target.value
+                    const saved = await mutate(
+                      'PATCH',
+                      `/api/admin/repos/${encodeURIComponent(detail.repo_id)}`,
+                      { program_id: value ? Number(value) : null },
+                      value
+                        ? '저장소를 프로그램에 지정했습니다.'
+                        : '저장소의 프로그램 지정을 해제했습니다.'
+                    )
+
+                    if (saved) {
+                      setAdminRepoReload((count) => count + 1)
+                    }
+                  }}
+                >
+                  <option value="">지정 안 함</option>
+
+                  {adminPrograms.map((program) => (
+                    <option key={program.id} value={program.id}>
+                      {program.year} · {program.business} /{' '}
+                      {program.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
             <div className="metric-grid">
               <Metric title="Commit" value={detail.commits} />
               <Metric title="최근 7일 Commit" value={detail.commits_7d} />
@@ -1996,10 +2037,10 @@ export default function App() {
         >
           <form
             className="form-grid"
-            onSubmit={(event) => {
+            onSubmit={async (event) => {
               event.preventDefault()
 
-              mutate(
+              const saved = await mutate(
                 editing ? 'PATCH' : 'POST',
                 editing
                   ? `/api/admin/programs/${programForm.id}`
@@ -2012,6 +2053,10 @@ export default function App() {
                 },
                 '프로그램 정보가 저장되었습니다.'
               )
+
+              if (saved) {
+                setProgramForm({ ...EMPTY_PROGRAM })
+              }
             }}
           >
             <label>
@@ -2080,6 +2125,18 @@ export default function App() {
             >
               저장
             </button>
+
+            {editing && (
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() =>
+                  setProgramForm({ ...EMPTY_PROGRAM })
+                }
+              >
+                취소
+              </button>
+            )}
           </form>
         </Panel>
 
@@ -2099,6 +2156,8 @@ export default function App() {
                   {program.is_open
                     ? '모집 중'
                     : '모집 종료'}
+                  {' · 저장소 '}
+                  {program.repos ?? 0}개
                 </small>
               </div>
 
@@ -2106,7 +2165,11 @@ export default function App() {
                 className="secondary-button"
                 onClick={() =>
                   setProgramForm({
-                    ...program,
+                    id: program.id,
+                    year: program.year,
+                    business: program.business,
+                    name: program.name,
+                    is_open: program.is_open,
                   })
                 }
               >
