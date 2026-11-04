@@ -10,6 +10,11 @@ webhook과 같은 규칙(activities.upsert)으로 저장한다.
 - '전체 저장소(all)'로 설치된 경우는 과거 기록을 가져오지 않는다. 설치 가이드는 팀 저장소만 고르게 하고,
   all 설치는 대개 실수라서 관계없는 저장소의 기록까지 한꺼번에 들어오는 것을 막는다 (설치 이후 활동은 수집).
 - 멱등: UNIQUE(repo_id, kind, ref) upsert. 실패하면 늦춰서 다시 하고, MAX_ATTEMPTS번째면 FAILED.
+  FAILED도 하루 뒤 다시 대상이 된다. 저장소 자체가 없을 때(404)만 바로 FAILED이고,
+  지워진 브랜치·PR을 끈 저장소·이슈를 끈 저장소는 그 부분만 건너뛴다.
+- 포크한 저장소는 포크한 시점 이후 커밋만 가져온다 (원본 프로젝트의 기록이 팀 활동으로 들어오지 않게).
+- 목록 상한(MAX_PAGES)에 걸리면 DONE이되 last_error='truncated'로 남긴다 (오래된 쪽이 빠짐).
+- 워커는 이 작업을 별도 스레드에서 돌린다 (__main__.py). 큰 저장소를 읽는 동안에도 webhook 처리는 계속된다.
 """
 
 import time
@@ -41,7 +46,9 @@ def sweep(conn, days):
         ON CONFLICT (repo_id) DO UPDATE SET
             status = 'PENDING', since = EXCLUDED.since, attempts = 0, next_attempt_at = now(),
             items = NULL, last_error = NULL, requested_at = now(), finished_at = NULL
-        WHERE backfill_jobs.status = 'SKIPPED' ''', {'days': days})
+        WHERE backfill_jobs.status = 'SKIPPED'
+           OR (backfill_jobs.status = 'FAILED' AND backfill_jobs.finished_at < now() - interval '1 day')
+        ''', {'days': days})
 
 
 def claim(conn):
@@ -90,8 +97,9 @@ def run_job(conn, github, job):
         return 'SKIPPED'
 
     started = time.monotonic()
+    notes = {}
     try:
-        rows = fetch(github, installation_id, full_name, since)
+        rows = fetch(github, installation_id, full_name, since, notes)
     except GitHubError as error:
         reason = f'http_{error.status}' if error.status else 'network'
         if error.status in PERMANENT:
@@ -110,23 +118,37 @@ def run_job(conn, github, job):
             _finish(conn, repo_id, 'SKIPPED', error='not_linked')
             return 'SKIPPED'
         activities.upsert(conn, repo_id, rows)
-        _finish(conn, repo_id, 'DONE', items=len(rows))
-    emit('backfill_finished', repo_id=repo_id,
+        _finish(conn, repo_id, 'DONE', items=len(rows), error='truncated' if notes.get('truncated') else None)
+    emit('backfill_finished', repo_id=repo_id, truncated=bool(notes.get('truncated')), fork=bool(notes.get('fork')),
          commits=sum(row[0] == 'COMMIT' for row in rows), prs=sum(row[0] == 'PR' for row in rows),
          issues=sum(row[0] == 'ISSUE' for row in rows), seconds=round(time.monotonic() - started, 1))
     return 'DONE'
 
 
-def fetch(github, installation_id, full_name, since):
+def fetch(github, installation_id, full_name, since, notes=None):
+    notes = {} if notes is None else notes
     token = github.installation_token(installation_id)
     repo = '/repos/' + quote(full_name, safe='/')
-    return (_commit_rows(github, token, repo, since)
-            + _item_rows(github, token, repo, since, 'PR')
-            + _item_rows(github, token, repo, since, 'ISSUE'))
+    info = github.get(repo, token)  # 저장소가 없으면 404 → 바로 FAILED
+    commit_since = since
+    if isinstance(info, dict):
+        if isinstance(info.get('full_name'), str) and info['full_name']:
+            repo = '/repos/' + quote(info['full_name'], safe='/')  # 이름이 바뀐 저장소
+        if info.get('fork') is True:
+            notes['fork'] = True
+            try:
+                forked = timestamp(info.get('created_at'))
+                commit_since = max(since, forked) if since else forked
+            except ValueError:
+                pass
+    return (_commit_rows(github, token, repo, commit_since, notes)
+            + _item_rows(github, token, repo, since, 'PR', notes)
+            + _item_rows(github, token, repo, since, 'ISSUE', notes))
 
 
-def _pages(github, token, path, params):
-    """목록 API를 한 쪽(100건)씩 읽는다. 한 쪽이 100건보다 적으면 끝 (Link 헤더는 쓰지 않음)."""
+def _pages(github, token, path, params, notes=None):
+    """목록 API를 한 쪽(100건)씩 읽는다. 한 쪽이 100건보다 적으면 끝 (Link 헤더는 쓰지 않음).
+    MAX_PAGES쪽을 다 채우면 notes['truncated'] = True (오래된 쪽이 빠짐)."""
     for page in range(1, MAX_PAGES + 1):
         batch = github.get(f'{path}?{urlencode({**params, "per_page": PER_PAGE, "page": page})}', token)
         if not isinstance(batch, list):
@@ -134,9 +156,11 @@ def _pages(github, token, path, params):
         yield batch
         if len(batch) < PER_PAGE:
             return
+    if notes is not None:
+        notes['truncated'] = True
 
 
-def _commit_rows(github, token, repo, since):
+def _commit_rows(github, token, repo, since, notes=None):
     params = {'since': since.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} if since else {}
     seen, rows = set(), []
 
@@ -151,19 +175,28 @@ def _commit_rows(github, token, repo, since):
         return new
 
     try:
-        for batch in _pages(github, token, f'{repo}/commits', params):  # 기본 브랜치
+        for batch in _pages(github, token, f'{repo}/commits', params, notes):  # 기본 브랜치
             take(batch)
     except GitHubError as error:
         if error.status == 409:  # 빈 저장소
             return []
         raise
     # 다른 브랜치: 처음 보는 커밋이 하나도 없는 쪽이 나오면 그 브랜치는 그만 읽는다 (공통 기록)
-    branches = github.get(f'{repo}/branches?{urlencode({"per_page": PER_PAGE})}', token)
+    try:
+        branches = github.get(f'{repo}/branches?{urlencode({"per_page": PER_PAGE})}', token)
+    except GitHubError as error:
+        if error.status != 404:
+            raise
+        branches = []
     names = [b.get('name') for b in branches if isinstance(b, dict)] if isinstance(branches, list) else []
     for name in [n for n in names if isinstance(n, str) and n][:MAX_BRANCHES]:
-        for batch in _pages(github, token, f'{repo}/commits', {**params, 'sha': name}):
-            if take(batch) == 0:
-                break
+        try:
+            for batch in _pages(github, token, f'{repo}/commits', {**params, 'sha': name}):
+                if take(batch) == 0:
+                    break
+        except GitHubError as error:
+            if error.status not in (404, 409, 422):  # 읽는 사이 지워진 브랜치 등은 건너뛴다
+                raise
     return rows
 
 
@@ -174,11 +207,11 @@ def _created(item):
         return None
 
 
-def _item_rows(github, token, repo, since, kind):
+def _item_rows(github, token, repo, since, kind, notes=None):
     path = f'{repo}/pulls' if kind == 'PR' else f'{repo}/issues'
     rows = []
     try:
-        for batch in _pages(github, token, path, {'state': 'all', 'sort': 'created', 'direction': 'desc'}):
+        for batch in _pages(github, token, path, {'state': 'all', 'sort': 'created', 'direction': 'desc'}, notes):
             for item in batch:
                 if not isinstance(item, dict):
                     continue
@@ -192,7 +225,7 @@ def _item_rows(github, token, repo, since, kind):
                 except (KeyError, TypeError, ValueError):
                     continue
     except GitHubError as error:
-        if kind == 'ISSUE' and error.status == 410:  # 이슈를 끈 저장소
+        if error.status in (404, 410):  # PR이나 이슈를 끈 저장소 (저장소 자체는 위에서 확인함)
             return rows
         raise
     return rows

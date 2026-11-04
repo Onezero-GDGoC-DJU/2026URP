@@ -87,7 +87,12 @@ python -m pytest -v backend/worker/tests
   - GitHub API로 커밋(기본 브랜치 + 다른 브랜치 최대 30개), PR, 이슈를 읽어 webhook과 같은 규칙(`activities.upsert`)으로 저장. 이메일·작성자 이름·본문은 저장하지 않는다
   - 기간 `BACKFILL_DAYS` (기본 0 = 전체 기록), 목록 하나당 최대 3,000건. App 키(`github-app-key`)가 없으면 꺼진다
   - '전체 저장소(all)'로 설치한 경우는 가져오지 않는다 (설치 이후 활동만 수집). 나중에 팀 저장소만 고르도록 바꾸면 그때 가져온다
-  - 실패하면 10분×시도 횟수 뒤 다시, 5번째면 FAILED. 저장소·설치가 없으면(404) 바로 FAILED. 로그: `backfill_finished`, `backfill_failed`, `backfill_skipped`
+  - 실패하면 10분×시도 횟수 뒤 다시, 5번째면 FAILED(하루 뒤 다시 대상). 저장소 자체가 없으면(404) 바로 FAILED.
+    지워진 브랜치, PR·이슈를 끈 저장소는 그 부분만 건너뛴다. 이름이 바뀐 저장소는 GitHub이 알려 주는 새 이름으로 읽는다
+  - 포크한 저장소는 포크한 시점 이후 커밋만 (원본 프로젝트 기록 제외). 목록 상한에 걸리면 DONE + last_error='truncated'
+  - 별도 스레드에서 돈다 (큰 저장소를 읽는 동안에도 webhook 처리는 계속). 긴급 정지: `BACKFILL=off`
+    (deploy.tf app_env에 넣고 배포). V3 적용 뒤 worker 이미지를 V3 이전으로 되돌리면 마이그레이션 확인에서 멈춘다
+  - 로그: `backfill_finished`(truncated, fork 포함), `backfill_failed`, `backfill_skipped`, `backfill_error`
 - P1: reconcile (T10), 공개 스냅샷 `WEB_BUCKET`의 `data/public/{summary,weekly,teams}.json` (업로드 전에 스키마 검증, T8)
 - P1: 관리자 파이프라인 화면용 큐/DLQ 수치를 DB에 기록 (api는 AWS에 접근 못 함, [결정 0002](../../docs/decisions/0002-container-credentials.md))
 

@@ -37,3 +37,15 @@ def test_backfill_days_defaults_to_full_history(monkeypatch, value, expected):
     else:
         monkeypatch.setenv('BACKFILL_DAYS', value)
     assert Settings.from_env().backfill_days == expected
+
+
+@pytest.mark.parametrize('value, enabled', [(None, True), ('on', True), ('off', False), ('OFF', False), ('0', False), ('false', False)])
+def test_backfill_can_be_switched_off(monkeypatch, value, enabled):
+    for name in ('DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_SSLMODE',
+                 'QUEUE_URL', 'RAW_BUCKET', 'AWS_REGION'):
+        monkeypatch.setenv(name, 'x')
+    if value is None:
+        monkeypatch.delenv('BACKFILL', raising=False)
+    else:
+        monkeypatch.setenv('BACKFILL', value)
+    assert Settings.from_env().backfill_enabled is enabled

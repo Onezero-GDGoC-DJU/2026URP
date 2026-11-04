@@ -45,6 +45,7 @@ api(C)와 worker(B) 이미지가 지켜야 할 약속이다. 이 약속을 지�
 | `GITHUB_APP_ID` | | ✔ | `.sgd/local/github.env` | Terraform `github_app_id` |
 | `GITHUB_APP_PRIVATE_KEY_FILE` | | ✔ | `/run/secrets/github-app-key` | 같음 (SSM `github-app-key`를 파일로 마운트) |
 | `BACKFILL_DAYS` | | (선택) | 없음 (전체 기록) | 없음 (전체 기록). 숫자를 주면 최근 N일만 과거 활동을 가져온다 |
+| `BACKFILL` | | (선택) | 없음 (켜짐) | 없음 (켜짐). `off`면 과거 활동을 가져오지 않는다 (긴급 정지: deploy.tf app_env에 넣고 배포) |
 | `AWS_REGION` | | ✔ | `ap-northeast-2` | `ap-northeast-2` |
 | `QUEUE_URL` | | ✔ | moto 큐 주소 | SQS `student-github-dashboard-events` |
 | `RAW_BUCKET` | | ✔ | `student-github-dashboard-raw-events` | 같음 |
