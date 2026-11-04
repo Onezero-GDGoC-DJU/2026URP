@@ -1,0 +1,76 @@
+# 배포와 운영 (A)
+
+AWS에 반영하는 사람은 A 한 명이다 (명세 13-1). 팀원은 코드를 merge하고 태그를 push하면 된다.
+
+## 전체 흐름
+
+```
+B/C: main에 merge → git tag vX.Y.Z → push
+       │
+       ▼ .github/workflows/images.yml
+GHCR: ghcr.io/onezero-gdgoc-dju/student-github-dashboard-{api,worker}:vX.Y.Z
+       │
+       ▼ A: sgd aws deploy --version vX.Y.Z
+Terraform: tfvars app_version 변경 → apply → S3 deploy/app.env 갱신
+SSM Run Command: EC2에서 sgd-deploy 실행 → 비밀값 다시 읽기 → 이미지 pull → compose up
+       │
+       ▼
+확인: sgd test e2e   (/api/version = vX.Y.Z, T4)
+```
+
+## 처음 한 번
+
+1. AWS 자격증명: `sgd aws login` (IAM 사용자 키. 루트 키 금지)
+2. `sgd use aws` → `sgd up`
+   - state 버킷 → tfvars(알림 이메일) → **1단계** cost/secrets/ingest → 비밀값 생성 → **2단계** network/data/app/web/배포 번들
+   - plan마다 금지 자원 검사(T15) 후 확인을 받고 apply한다. RDS·CloudFront 생성에 10~20분 걸린다.
+3. SNS 구독 확인 메일에서 Confirm
+4. GitHub App 설정: [github-app.md](github-app.md)
+5. **GHCR 패키지 공개**: 첫 이미지 push 후 GitHub 조직 → Packages → `student-github-dashboard-api`(와 `-worker`) → Package settings → Change visibility → Public.
+   조직 Settings → Packages에서 public 패키지 생성이 막혀 있으면 먼저 허용한다. 비공개로 두면 EC2가 이미지를 받지 못한다.
+6. `git tag v0.1.0 && git push origin v0.1.0` → Actions의 images 성공 확인 → `sgd aws deploy`
+7. `sgd status`, `sgd test` (대상 aws)
+
+> Dockerfile이 아직 없으면 api는 stub 이미지로 배포되고 worker는 건너뛴다. 그래도 `/api/health`, CloudFront → Caddy 경로는 확인할 수 있다.
+
+## 자주 하는 일
+
+| 하고 싶은 일 | 명령 |
+| --- | --- |
+| 새 버전 배포 (T4) | `sgd aws deploy --version v0.2.0` |
+| 같은 버전 재배포 (비밀값 바꾼 뒤 등) | `sgd aws deploy` |
+| 웹(SPA) 배포 | `npm run build` 등으로 `web/dist` 생성 → `sgd web deploy --target aws` |
+| GitHub App 설정값 확인 | `sgd aws show github` |
+| 비밀값 교체 | `sgd aws secret <이름>` → `sgd aws deploy` |
+| 재생성 시험 (T14) | `infra/envs/prod`에서 `terraform apply -replace=module.app.aws_instance.app` (sgd 툴박스 안이나 A의 PC) |
+| 변경 없음 확인 (T13) | `sgd up` → "변경 없음" |
+
+## EC2 들여다보기
+
+SSH는 닫혀 있다. AWS 콘솔 → EC2 → 인스턴스 → 연결 → **Session Manager** (조회 목적이라 콘솔 사용 허용 범위).
+
+```bash
+sudo journalctl -u sgd-deploy -n 100        # 배포 로그
+sudo cat /var/log/sgd-bootstrap.log         # 최초 부팅 로그
+cd /opt/sgd && sudo docker compose -p sgd ps
+sudo docker compose -p sgd logs --tail 100 worker
+sudo sgd-deploy                             # 수동 재배포
+```
+
+RDS는 퍼블릭 접근이 꺼져 있다. 직접 조회가 필요하면 Session Manager로 EC2에 들어가 `docker run --rm -it postgres:17-alpine psql "host=<rds_address> user=dashboard dbname=dashboard sslmode=require"`.
+
+## 비용 확인 (매주 목요일, T12)
+
+Billing → Bills/Free Tier 화면 캡처. Budgets 알림 2개 동작 확인. 알림이 오면 `sgd status`와 Billing의 서비스별 금액으로 원인을 찾는다.
+
+## 종료 (11/30, 명세 2-5)
+
+1. 최종 `pg_dump`: A의 PC에 Session Manager 플러그인을 설치하고 EC2를 거쳐 RDS로 포트 포워딩한 뒤 덤프한다 (추가 자원 없음).
+   ```bash
+   aws ssm start-session --target <app_instance_id> --document-name AWS-StartPortForwardingSessionToRemoteHost \
+     --parameters host=<rds_address>,portNumber=5432,localPortNumber=15432
+   pg_dump "host=localhost port=15432 user=dashboard dbname=dashboard sslmode=require" -Fc -f final.dump
+   ```
+2. tfvars: `rds_deletion_protection = false`, 모듈 `force_destroy = true` → apply
+3. `terraform destroy`, SSM 파라미터와 state 버킷 정리
+4. 다음 달 초 Billing 재확인

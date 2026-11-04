@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# student-github-dashboard 개발 도구 (macOS / Linux / Git Bash)
+# 사용법: ./sgd            → 메뉴
+#        ./sgd help       → 명령 목록
+set -euo pipefail
+cd "$(dirname "$0")"
+
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker가 실행 중이 아닙니다. Docker Desktop을 켠 뒤 다시 실행하세요." >&2
+  exit 1
+fi
+
+export SGD_AWS_DIR="${HOME}/.aws"
+export SGD_HOST_OS="$(uname -s)"
+mkdir -p "$SGD_AWS_DIR"
+
+# Git Bash가 /repo 같은 경로를 Windows 경로로 바꾸지 않게 한다
+export MSYS_NO_PATHCONV=1
+
+exec docker compose --progress quiet -f tools/toolbox/compose.yml run --rm --build toolbox "$@"

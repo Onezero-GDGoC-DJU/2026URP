@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Onezero-GDGoC-DJU/2026URP/docs/contracts/public/weekly.schema.json",
+  "title": "주간 활동량 data/public/weekly.json (명세 7-3, P1)",
+  "description": "전체 합계의 주 단위 추이. 주는 월요일 시작(Asia/Seoul) 날짜로 표시한다.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "generated_at", "weeks"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "weeks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["week_start", "commits", "prs", "issues", "active_teams"],
+        "properties": {
+          "week_start": { "type": "string", "format": "date", "description": "주 시작일(월요일) YYYY-MM-DD" },
+          "commits": { "type": "integer", "minimum": 0 },
+          "prs": { "type": "integer", "minimum": 0 },
+          "issues": { "type": "integer", "minimum": 0 },
+          "active_teams": { "type": "integer", "minimum": 0, "description": "그 주에 활동이 1건 이상인 승인 팀 수" }
+        }
+      }
+    }
+  }
+}

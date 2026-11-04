@@ -32,13 +32,14 @@
 
 ## 4. 데이터 계약 (A·B·C 인터페이스)
 
-명세 7장이 계약이다. 확정되면 `docs/contracts/`에 JSON Schema와 `openapi.yaml`로 옮긴다.
+명세 7장, 8장을 [`docs/contracts/`](docs/contracts/README.md)에 옮겨 두었다.
 
-- **SQS 메시지**: `{schema_version, source, delivery_id, event, s3_key, received_at}` — 본문 대신 S3 포인터만
-- **DB 스키마**: M1은 `installations`, `repos`, `processed_deliveries` 3개
-- **공개 JSON**: `summary.json`, `weekly.json`, `teams.json` (P1)
+- **SQS 메시지** `sqs-message.schema.json`: `{schema_version, source, delivery_id, event, s3_key, received_at}` — 본문 대신 S3 포인터만
+- **DB 스키마** `db-schema.sql`: M1은 `installations`, `repos`, `processed_deliveries` 3개
+- **공개 JSON** `public/*.schema.json`: `summary.json`, `weekly.json`, `teams.json` (P1)
+- **API** `openapi.yaml`, **컨테이너 실행 계약** `runtime.md` (포트, 환경변수, 권한)
 
-계약에 없는 필드를 쓰거나 기대하지 않는다. 필요하면 계약 변경 PR부터 낸다.
+계약에 없는 필드를 쓰거나 기대하지 않는다. 필요하면 계약 변경 PR부터 낸다. CI(`ci.yml`)와 `./sgd test`가 계약을 검사한다.
 
 ## 5. 결정 기록
 
@@ -46,7 +47,11 @@
 
 ## 6. 로컬 개발
 
-A가 `fixtures/`(GitHub 샘플 payload)와 `compose/local`(Postgres + LocalStack)을 제공하면 B와 C는 AWS 없이 개발할 수 있다. AWS 자격증명이 없어도 되도록 만든다.
+Docker Desktop만 있으면 된다. `./sgd up`이 AWS 구성 전체를 로컬에 띄우고(`compose/local`), `fixtures/`의 샘플 이벤트로 시험한다. AWS 자격증명은 필요 없다. 상세: [compose/local/README.md](compose/local/README.md)
+
+- 설정은 환경변수로만 받는다. 코드에 endpoint, 키, 리전, 주소를 넣지 않는다 ([runtime.md](docs/contracts/runtime.md)).
+- 내 코드를 로컬 스택에 붙이려면 `compose/local/.env`의 `API_DOCKERFILE`/`WORKER_DOCKERFILE`을 바꾼다.
+- 배포는 git 태그(`vX.Y.Z`) push → 이미지 빌드(CI) → A가 `sgd aws deploy` ([docs/runbook/deploy.md](docs/runbook/deploy.md)).
 
 ## 7. 비용
 

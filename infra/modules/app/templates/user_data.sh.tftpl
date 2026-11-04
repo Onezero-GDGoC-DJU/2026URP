@@ -1,0 +1,74 @@
+#!/bin/bash
+# EC2 최초 부팅 1회: Docker 설치와 배포 서비스 등록만 한다.
+# 실제 배포(번들 받기, 비밀값 주입, compose up)는 S3 deploy/deploy.sh가 하고, 부팅할 때마다 sgd-deploy.service가 실행한다.
+# 로그: /var/log/sgd-bootstrap.log, journalctl -u sgd-deploy
+set -euo pipefail
+exec > >(tee -a /var/log/sgd-bootstrap.log) 2>&1
+echo "bootstrap start $(date -Is)"
+
+# EIP 연결 전에는 인터넷이 안 될 수 있다 (자동 퍼블릭 IP 없음) → 최대 10분 대기
+for i in $(seq 1 60); do
+  if curl -fsS -m 5 -o /dev/null https://github.com; then break; fi
+  echo "waiting for internet ($i)"; sleep 10
+done
+
+dnf install -y docker iptables-nft
+
+mkdir -p /usr/local/lib/docker/cli-plugins
+curl -fsSL "https://github.com/docker/compose/releases/download/${compose_version}/docker-compose-linux-x86_64" \
+  -o /usr/local/lib/docker/cli-plugins/docker-compose
+chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+
+# 컨테이너 로그는 로컬 파일 + 로테이션 (명세 2-3: CloudWatch Logs 미사용)
+mkdir -p /etc/docker
+cat > /etc/docker/daemon.json <<'JSON'
+{ "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" } }
+JSON
+systemctl enable --now docker
+
+# 메모리 2GB에 JVM 2개가 뜰 수 있어 스왑 1GB (루트 볼륨 안, 추가 EBS 아님)
+if [ ! -f /swapfile ]; then
+  dd if=/dev/zero of=/swapfile bs=1M count=1024
+  chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  echo '/swapfile swap swap defaults 0 0' >> /etc/fstab
+fi
+
+mkdir -p /etc/sgd /opt/sgd
+cat > /etc/sgd/sgd.conf <<CONF
+RAW_BUCKET=${raw_bucket}
+NAME_PREFIX=${name_prefix}
+AWS_REGION=${region}
+CONF
+
+cat > /usr/local/bin/sgd-deploy <<'SH'
+#!/bin/bash
+# 최신 배포 스크립트를 S3에서 받아 실행한다. 수동 재배포: sudo sgd-deploy  (또는 PC에서 'sgd aws deploy')
+set -euo pipefail
+. /etc/sgd/sgd.conf
+aws s3 cp "s3://$RAW_BUCKET/deploy/deploy.sh" /opt/sgd/deploy.sh --only-show-errors --region "$AWS_REGION"
+exec bash /opt/sgd/deploy.sh
+SH
+chmod +x /usr/local/bin/sgd-deploy
+
+cat > /etc/systemd/system/sgd-deploy.service <<'UNIT'
+[Unit]
+Description=student-github-dashboard deploy (compose up)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/sgd-deploy
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable sgd-deploy.service
+systemctl start --no-block sgd-deploy.service
+echo "bootstrap done $(date -Is)"

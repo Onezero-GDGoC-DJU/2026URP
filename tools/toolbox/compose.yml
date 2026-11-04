@@ -1,0 +1,21 @@
+# sgd 래퍼(./sgd, sgd.cmd)가 이 파일로 toolbox 컨테이너를 실행한다. 직접 쓸 일은 없다.
+name: student-github-dashboard-toolbox
+
+services:
+  toolbox:
+    build: .
+    image: student-github-dashboard-toolbox
+    working_dir: /repo
+    volumes:
+      - ../..:/repo                                   # 저장소
+      - ${SGD_AWS_DIR:?SGD_AWS_DIR not set}:/root/.aws # AWS 자격증명 (호스트 ~/.aws 공유)
+      - /var/run/docker.sock:/var/run/docker.sock     # 로컬 스택 기동용
+      - tfdata:/tfdata                                # Terraform 작업 폴더 (호스트 terraform과 분리)
+    environment:
+      AWS_PROFILE: ${AWS_PROFILE:-}
+      SGD_HOST_OS: ${SGD_HOST_OS:-unknown}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"           # Linux에서도 호스트 포트 접근
+
+volumes:
+  tfdata:

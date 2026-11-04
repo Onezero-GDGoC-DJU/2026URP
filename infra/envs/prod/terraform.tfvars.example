@@ -1,0 +1,18 @@
+# cp terraform.tfvars.example terraform.tfvars  (terraform.tfvars는 커밋 금지)
+# 'sgd up'(대상 aws)을 쓰면 alert_email은 자동으로 채워진다.
+alert_email        = "team-shared@example.com"
+monthly_budget_usd = 5
+
+# 배포 버전 (이미지 태그). 바꾼 뒤 'sgd aws deploy'
+app_version = "v0.1.0"
+
+# GitHub App 생성 후 입력 (비밀 아님). 비밀값(App 키, client secret)은 'sgd aws secret'으로 SSM에
+# github_app_id    = "123456"
+# github_client_id = "Iv23li..."
+
+# 필요할 때만
+# instance_type           = "t3.micro"                 # t3.small이 Free Tier 대상이 아니면
+# admin_ssh_cidrs         = ["1.2.3.4/32"]             # 기본은 SSH 닫힘 (Session Manager 사용)
+# raw_bucket_name         = "student-github-dashboard-raw-events"   # 이름 충돌 시 접미사
+# web_bucket_name         = "student-github-dashboard-web"
+# rds_deletion_protection = false                      # 종료(destroy) 때만
