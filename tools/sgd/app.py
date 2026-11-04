@@ -36,18 +36,30 @@ def _app_jwt():
     return jwt.encode({"iat": now - 60, "exp": now + 540, "iss": _app_id()}, key, algorithm="RS256")
 
 
-def _call(method, path, token):
-    request = urllib.request.Request(API + path, method=method, headers={
-        "Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "student-github-dashboard-sgd"})
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            body = response.read()
-            return response.status, (json.loads(body) if body else None)
-    except urllib.error.HTTPError as error:
-        return error.code, None  # 응답 본문은 쓰지 않는다
-    except (urllib.error.URLError, OSError) as error:
-        raise Abort(f"GitHub에 연결할 수 없습니다 ({type(error).__name__})")
+RETRY_STATUSES = (502, 503, 504)  # GitHub 쪽 일시 오류 (GET·DELETE는 다시 보내도 결과가 같다)
+
+
+def _call(method, path, token, attempts=3):
+    for attempt in range(1, attempts + 1):
+        request = urllib.request.Request(API + path, method=method, headers={
+            "Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "student-github-dashboard-sgd"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                body = response.read()
+                return response.status, (json.loads(body) if body else None)
+        except urllib.error.HTTPError as error:
+            status = error.code  # 응답 본문은 쓰지 않는다
+        except (urllib.error.URLError, OSError) as error:
+            if attempt == attempts:
+                raise Abort(f"GitHub에 연결할 수 없습니다 ({type(error).__name__})")
+            status = None
+        if status not in RETRY_STATUSES and status is not None:
+            return status, None
+        if attempt < attempts:
+            info(f"GitHub 일시 오류 ({status or '연결'}), {2 * attempt}초 뒤 다시 시도")
+            time.sleep(2 * attempt)
+    return status, None
 
 
 def _describe(item):
@@ -88,6 +100,9 @@ def uninstall(installation_id, auto_yes=False):
     if not auto_yes and ask(f"삭제하려면 계정 이름 '{account}'을(를) 그대로 입력") != account:
         raise Abort("취소 (계정 이름이 다름)")
     status, _ = _call("DELETE", f"/app/installations/{int(installation_id)}", token)
-    if status != 204:
-        raise Abort(f"삭제 실패 (HTTP {status})")
+    if status not in (204, 404):
+        # 502 등은 GitHub가 실제로는 지웠을 수도 있다. 남아 있는지 다시 확인한다
+        check, _ = _call("GET", f"/app/installations/{int(installation_id)}", token)
+        if check != 404:
+            raise Abort(f"삭제 실패 (HTTP {status}). 아직 설치가 남아 있습니다. 잠시 뒤 같은 명령을 다시 실행하세요")
     ok(f"{account}의 설치를 삭제했습니다")
