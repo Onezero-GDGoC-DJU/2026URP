@@ -129,8 +129,9 @@ def test_unknown_path_uses_error_shape(client):
 
 # ---------------------------------------------------------------------------- 로그인/세션
 
-def user_row(role="ADMIN", uid=1):
-    return {"id": uid, "github_id": 20000001, "login": "example-admin", "role": role, "consented_at": None}
+def user_row(role="ADMIN", uid=1, profile=True):
+    info = {"name": "홍길동", "student_id": "20261234", "department": "컴퓨터공학과"} if profile else         {"name": None, "student_id": None, "department": None}
+    return {"id": uid, "github_id": 20000001, "login": "example-admin", "role": role, "consented_at": None, **info}
 
 
 def login_as(client, monkeypatch, role="ADMIN"):
@@ -504,16 +505,18 @@ def test_my_repos_lists_only_accessible_linked_repos(client, monkeypatch):
     conn, _ = as_admin(client, monkeypatch, [[{"repo_id": 70, "checked_at": T}],
                                              [{"repo_id": 70, "full_name": "team-a/app", "program_id": None,
                                                "program_name": None, "last_activity_at": None}]], role="STUDENT")
+    conn.results[0] = student()
     body = client.get("/api/my/repos").json()
     assert [item["repo_id"] for item in body["items"]] == [70] and body["checked_at"] == "2026-11-04T09:00:00+00:00"
     assert conn.params[2]["repo_ids"] == [70] and conn.params[2]["status"] == "LINKED"
 
-    as_admin(client, monkeypatch, [[]], role="STUDENT")
+    conn, _ = as_admin(client, monkeypatch, [[]], role="STUDENT")
+    conn.results[0] = student()
     assert client.get("/api/my/repos").json() == {"items": [], "checked_at": None}
 
 
-def student(consented=True):
-    return [{**user_row("STUDENT"), "consented_at": T if consented else None}]
+def student(consented=True, profile=True):
+    return [{**user_row("STUDENT", profile=profile), "consented_at": T if consented else None}]
 
 
 def test_owner_maps_own_repo_to_an_open_program(client, monkeypatch):
@@ -542,3 +545,90 @@ def test_owner_mapping_needs_csrf(client, monkeypatch):
     conn, _ = as_admin(client, monkeypatch, [], role="STUDENT")
     conn.results[0] = student()
     assert client.patch("/api/my/repos/70", json={"program_id": 3}).json()["error"] == "csrf"
+
+
+# ---------------------------------------------------------------------------- 회원가입 정보 (이름·학번·학과)
+
+SIGNUP = {"name": " 홍길동 ", "student_id": "20261234", "department": "컴퓨터공학과", "consent": True}
+
+
+def test_me_says_whether_signup_is_needed(client, monkeypatch):
+    conn, _ = as_admin(client, monkeypatch, [[]], role="STUDENT")
+    conn.results[0] = student(consented=False, profile=False)
+    body = client.get("/api/me").json()
+    assert body["profile_required"] is True and body["consent_required"] is True
+    assert body["profile"] == {"name": None, "student_id": None, "department": None}
+
+    conn, _ = as_admin(client, monkeypatch, [[]], role="STUDENT")
+    conn.results[0] = student()
+    body = client.get("/api/me").json()
+    assert body["profile_required"] is False and body["profile"]["student_id"] == "20261234"
+
+    conn, _ = as_admin(client, monkeypatch, [[]])
+    conn.results[0] = [user_row("ADMIN", profile=False)]
+    assert client.get("/api/me").json()["profile_required"] is False  # 운영자는 가입 정보가 없어도 된다
+
+
+def test_signup_saves_profile_and_consent_without_logging_it(client, monkeypatch, api_log):
+    conn, csrf = as_admin(client, monkeypatch, [[{"id": 1}], [{"id": 7}]], role="STUDENT")
+    conn.results[0] = student(consented=False, profile=False)
+    assert client.post("/api/me/profile", json=SIGNUP, headers=csrf).status_code == 204
+    assert conn.params[1] == ("홍길동", "20261234", "컴퓨터공학과", True, 1)  # 앞뒤 공백 제거
+    assert conn.params[2] == (1, "PROFILE_SET", "user:1")
+    logged = json.dumps([r.getMessage() for r in api_log] + [getattr(r, "fields", {}) for r in api_log],
+                        ensure_ascii=False)
+    assert "홍길동" not in logged and "20261234" not in logged
+
+
+@pytest.mark.parametrize("change, status, code", [
+    ({"student_id": "2026-1234"}, 400, "invalid_request"),
+    ({"student_id": "123"}, 400, "invalid_request"),
+    ({"name": "  "}, 400, "invalid_request"),
+    ({"department": "x" * 51}, 400, "invalid_request"),
+    ({"consent": False}, 400, "consent_required"),
+])
+def test_signup_validates(client, monkeypatch, change, status, code):
+    conn, csrf = as_admin(client, monkeypatch, [], role="STUDENT")
+    conn.results[0] = student(consented=False, profile=False)
+    response = client.post("/api/me/profile", json={**SIGNUP, **change}, headers=csrf)
+    assert response.status_code == status and response.json()["error"] == code
+
+
+def test_signup_rejects_duplicate_student_id_and_needs_csrf(client, monkeypatch):
+    conn, csrf = as_admin(client, monkeypatch, [psycopg.errors.UniqueViolation()], role="STUDENT")
+    conn.results[0] = student(consented=False, profile=False)
+    response = client.post("/api/me/profile", json=SIGNUP, headers=csrf)
+    assert response.status_code == 409 and response.json()["error"] == "duplicate_student_id"
+
+    conn, _ = as_admin(client, monkeypatch, [], role="STUDENT")
+    assert client.post("/api/me/profile", json=SIGNUP).json()["error"] == "csrf"
+
+
+def test_my_repos_wait_for_signup(client, monkeypatch):
+    conn, csrf = as_admin(client, monkeypatch, [], role="STUDENT")
+    conn.results[0] = student(consented=True, profile=False)
+    assert client.get("/api/my/repos").json()["error"] == "profile_required"
+    conn, csrf = as_admin(client, monkeypatch, [], role="STUDENT")
+    conn.results[0] = student(consented=True, profile=False)
+    assert client.patch("/api/my/repos/70", json={"program_id": 3}, headers=csrf).json()["error"] == "profile_required"
+
+
+def test_admin_user_list_is_for_operators_only(client, monkeypatch):
+    use_db(monkeypatch, FakeConn([], []))
+    assert client.get("/api/admin/users", headers=ADMIN).status_code == 401  # 관리자 토큰으로는 못 봄
+    as_admin(client, monkeypatch, [], role="STUDENT")
+    assert client.get("/api/admin/users").status_code == 403
+    as_admin(client, monkeypatch, [[{"id": 4, "login": "example-student", "name": "홍길동", "student_id": "20261234",
+                                     "department": "컴퓨터공학과", "role": "STUDENT", "registered_at": T, "repos": 2}]],
+             role="PROFESSOR")
+    item = client.get("/api/admin/users").json()["items"][0]
+    assert item["name"] == "홍길동" and item["registered_at"] == "2026-11-04T09:00:00+00:00"
+
+
+def test_repo_detail_shows_signed_up_names(client, monkeypatch):
+    stats = [{"repo_id": 70, "full_name": "team-a/app", "program_id": None, "program_name": None,
+              "last_activity_at": T}]
+    as_admin(client, monkeypatch, [stats, [], [{"login": "example-student", "name": "홍길동", "commits": 3, "prs": 0,
+                                                "issues": 0, "last_activity_at": T}], []])
+    body = client.get("/api/admin/repos/70").json()
+    assert body["by_actor"][0]["name"] == "홍길동"

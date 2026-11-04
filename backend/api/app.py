@@ -72,7 +72,7 @@ def query(sql, params=None, one=False):
         with connect() as conn:
             cur = conn.execute(sql, params)
             return cur.fetchone() if one else cur.fetchall()
-    except psycopg.errors.UndefinedTable as exc:
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn) as exc:
         raise DbNotReady("db_not_ready") from exc
     except psycopg.OperationalError as exc:
         log.warning("db unavailable", extra={"fields": {"error": type(exc).__name__}})
@@ -114,8 +114,8 @@ def current_user(request):
     session = current_session(request)
     if not session:
         return None, None
-    user = query("SELECT id, github_id, login, role, consented_at FROM users WHERE id = %s",
-                 (session["uid"],), one=True)
+    user = query("""SELECT id, github_id, login, role, consented_at, name, student_id, department
+                    FROM users WHERE id = %s""", (session["uid"],), one=True)
     return (user, session) if user else (None, None)
 
 
@@ -143,6 +143,25 @@ def require_admin_writer(request):
         return None, error(403, "forbidden", "관리자만 할 수 있습니다.")
     if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), auth.csrf_token(session)):
         return None, error(403, "csrf", "CSRF 토큰이 올바르지 않습니다.")
+    return user, None
+
+
+def profile_missing(user):
+    """참여자(STUDENT)는 이름·학번·학과를 넣어야 가입이 끝난다."""
+    return user["role"] == "STUDENT" and not (user.get("name") and user.get("student_id") and user.get("department"))
+
+
+def require_participant(request, need_csrf=False):
+    """내 저장소 API: 로그인 + (쓰기면 CSRF) + 학생은 가입 정보와 동의까지. (user, 오류 응답 또는 None)"""
+    user, session = current_user(request)
+    if user is None:
+        return None, error(401, "unauthorized", "로그인이 필요합니다.")
+    if need_csrf and not check_csrf(request, session):
+        return None, error(403, "csrf", "CSRF 토큰이 올바르지 않습니다.")
+    if profile_missing(user):
+        return None, error(403, "profile_required", "회원가입 정보(이름·학번·학과)를 먼저 입력해야 합니다.")
+    if user["role"] == "STUDENT" and user["consented_at"] is None:
+        return None, error(403, "consent_required", "수집·공개 범위 안내에 먼저 동의해야 합니다.")
     return user, None
 
 
@@ -296,8 +315,11 @@ def me(request: Request):
         "user": {"id": user["id"], "github_id": user["github_id"], "login": user["login"], "role": user["role"]},
         "teams": teams,
         "csrf_token": auth.csrf_token(session),
-        # 동의 대상은 활동이 수집되는 참여자(STUDENT). 동의 저장 API(P0) 전까지 운영자는 막지 않는다.
+        # 동의 대상은 활동이 수집되는 참여자(STUDENT). 운영자는 막지 않는다.
         "consent_required": user["role"] == "STUDENT" and user["consented_at"] is None,
+        # 참여자는 처음 로그인할 때 이름·학번·학과를 넣어야 가입이 끝난다 (본인 정보만 돌려준다)
+        "profile": {"name": user["name"], "student_id": user["student_id"], "department": user["department"]},
+        "profile_required": profile_missing(user),
     }
 
 
@@ -438,12 +460,41 @@ def consent(request: Request):
     return Response(status_code=204)
 
 
+class ProfileIn(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+    student_id: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9]{6,12}$")]
+    department: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+    consent: bool = False
+
+
+@app.post("/api/me/profile")
+def save_profile(request: Request, body: ProfileIn):
+    """회원가입 정보 저장 (처음 가입 또는 수정). 학생은 동의도 함께 (consent: true)."""
+    user, session = current_user(request)
+    if user is None:
+        return error(401, "unauthorized", "로그인이 필요합니다.")
+    if not check_csrf(request, session):
+        return error(403, "csrf", "CSRF 토큰이 올바르지 않습니다.")
+    if user["role"] == "STUDENT" and user["consented_at"] is None and not body.consent:
+        return error(400, "consent_required", "수집·공개 범위 안내에 동의해야 가입할 수 있습니다.")
+    try:
+        query("""UPDATE users SET name = %s, student_id = %s, department = %s,
+                          registered_at = COALESCE(registered_at, now()),
+                          consented_at = CASE WHEN %s THEN COALESCE(consented_at, now()) ELSE consented_at END
+                   WHERE id = %s RETURNING id""",
+              (body.name, body.student_id, body.department, body.consent, user["id"]), one=True)
+    except psycopg.errors.UniqueViolation:
+        return error(409, "duplicate_student_id", "이미 가입된 학번입니다. 학번을 확인하고, 맞다면 운영자에게 문의하세요.")
+    audit(user, "PROFILE_SET", f"user:{user['id']}")  # 이름·학번은 감사 기록에도 쓰지 않는다
+    return Response(status_code=204)
+
+
 @app.get("/api/my/repos")
 def my_repos(request: Request):
     """내가 GitHub에서 접근할 수 있고 App이 설치되어 수집 중인 저장소 (로그인할 때 확인한 목록)."""
-    user, _ = current_user(request)
-    if user is None:
-        return error(401, "unauthorized", "로그인이 필요합니다.")
+    user, denied = require_participant(request)
+    if denied:
+        return denied
     access = query("SELECT repo_id, checked_at FROM user_repos WHERE user_id = %s", (user["id"],))
     ids = [row["repo_id"] for row in access]
     return {"items": repo_stats(status="LINKED", repo_ids=ids) if ids else [],
@@ -453,13 +504,9 @@ def my_repos(request: Request):
 @app.patch("/api/my/repos/{repo_id}")
 def update_my_repo(request: Request, body: RepoPatch, repo_id: int = Path(ge=1, le=MAX_ID)):
     """내 저장소를 모집 중인 사업·프로그램에 지정하거나(null이면) 해제한다."""
-    user, session = current_user(request)
-    if user is None:
-        return error(401, "unauthorized", "로그인이 필요합니다.")
-    if not check_csrf(request, session):
-        return error(403, "csrf", "CSRF 토큰이 올바르지 않습니다.")
-    if user["role"] == "STUDENT" and user["consented_at"] is None:
-        return error(403, "consent_required", "수집·공개 범위 안내에 먼저 동의해야 합니다.")
+    user, denied = require_participant(request, need_csrf=True)
+    if denied:
+        return denied
     if not query("SELECT 1 AS ok FROM user_repos WHERE user_id = %s AND repo_id = %s", (user["id"], repo_id), one=True):
         return error(404, "not_found")  # 내 저장소가 아니면 있는지도 알려 주지 않는다
     if body.program_id is not None:
@@ -556,6 +603,23 @@ def programs(request: Request):
     return {"items": rows}
 
 
+@app.get("/api/admin/users")
+def admin_users(request: Request):
+    """가입한 사용자와 회원가입 정보 (개인정보: ADMIN·PROFESSOR만, 관리자 토큰으로는 못 봄)."""
+    user, _ = current_user(request)
+    if user is None:
+        return error(401, "unauthorized", "로그인이 필요합니다.")
+    if user["role"] not in STATS_ROLES:
+        return error(403, "forbidden", "관리자만 볼 수 있습니다.")
+    rows = query("""
+        SELECT u.id, u.login, u.name, u.student_id, u.department, u.role, u.registered_at,
+               (SELECT count(*) FROM user_repos ur JOIN repos r ON r.repo_id = ur.repo_id AND r.status = 'LINKED'
+                WHERE ur.user_id = u.id) AS repos
+        FROM users u
+        ORDER BY u.registered_at DESC NULLS LAST, u.id""")
+    return {"items": [isoformat_row(row) for row in rows]}
+
+
 @app.get("/api/admin/audit")
 def admin_audit(request: Request):
     """감사 기록 최근 200건 (ADMIN)."""
@@ -586,12 +650,13 @@ def admin_repo(request: Request, repo_id: int = Path(ge=1, le=MAX_ID)):
         FROM activities WHERE repo_id = %s AND occurred_at >= now() - interval '12 weeks'
         GROUP BY 1 ORDER BY 1""", (repo_id,))
     by_actor = query("""
-        SELECT coalesce(actor_login, '(GitHub 계정 미연결)') AS login,
-               count(*) FILTER (WHERE kind = 'COMMIT') AS commits,
-               count(*) FILTER (WHERE kind = 'PR') AS prs,
-               count(*) FILTER (WHERE kind = 'ISSUE') AS issues,
-               max(occurred_at) AS last_activity_at
-        FROM activities WHERE repo_id = %s
+        SELECT coalesce(a.actor_login, '(GitHub 계정 미연결)') AS login, max(u.name) AS name,
+               count(*) FILTER (WHERE a.kind = 'COMMIT') AS commits,
+               count(*) FILTER (WHERE a.kind = 'PR') AS prs,
+               count(*) FILTER (WHERE a.kind = 'ISSUE') AS issues,
+               max(a.occurred_at) AS last_activity_at
+        FROM activities a LEFT JOIN users u ON lower(u.login) = lower(a.actor_login)
+        WHERE a.repo_id = %s
         GROUP BY 1 ORDER BY count(*) DESC, 1""", (repo_id,))
     recent = query("""
         SELECT kind, ref, actor_login, title, state, occurred_at, url
