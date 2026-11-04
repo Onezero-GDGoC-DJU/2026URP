@@ -444,3 +444,68 @@ def test_backfill_needs_the_app_key(database):
     send(EventProcessor(database), 'installation.created')
     assert backfill.run_once(database, None, days=0, budget_seconds=30) == 0
     assert jobs(database) == {}
+
+
+def test_backfill_skips_deleted_branches_and_disabled_pull_requests(database):
+    send(EventProcessor(database), 'installation.created')
+    routes = full_history_routes()
+    repo = '/repos/example-student/team-project'
+    base_commits = routes[f'{repo}/commits']
+
+    def commits(params):
+        if params.get('sha') == 'deleted-meanwhile':
+            return GitHubError(status=404)  # /branches 뒤에 지워진 브랜치
+        return base_commits(params)
+
+    routes[f'{repo}/commits'] = commits
+    routes[f'{repo}/branches'] = lambda params: [{'name': 'main'}, {'name': 'deleted-meanwhile'}, {'name': 'feature'}]
+    routes[f'{repo}/pulls'] = lambda params: GitHubError(status=404)  # PR을 끈 저장소
+    backfill.run_once(database, FakeGitHub(routes), days=0, budget_seconds=30)
+    with database() as conn:
+        kinds = conn.execute("SELECT kind, count(*) FROM activities WHERE repo_id = 30000001 GROUP BY kind ORDER BY kind").fetchall()
+    assert kinds == [('COMMIT', 3), ('ISSUE', 2)]
+    assert jobs(database)[30000001] == ('DONE', 5, None, 1)
+
+
+def test_backfill_of_a_fork_starts_at_the_fork_and_follows_renames(database):
+    send(EventProcessor(database), 'installation.created')
+    new = '/repos/example-student/renamed-project'
+    seen = {}
+
+    def commits(params):
+        seen.setdefault('since', params.get('since'))
+        return [gh_commit('ours', 'team work', '2026-10-01T00:00:00Z')]
+
+    github = FakeGitHub({
+        '/repos/example-student/team-project': lambda params: {'full_name': 'example-student/renamed-project',
+                                                               'fork': True, 'created_at': '2026-09-01T00:00:00Z'},
+        f'{new}/commits': commits,
+        f'{new}/pulls': lambda params: [gh_item(1, '2026-09-15T00:00:00Z')],
+    })
+    backfill.run_once(database, github, days=0, budget_seconds=30)
+    assert seen['since'] == '2026-09-01T00:00:00Z'  # 포크한 시점부터
+    assert all('/team-project/' not in call for call in github.calls)  # 바뀐 이름으로 읽음
+    with database() as conn:
+        refs = conn.execute("SELECT kind, ref FROM activities WHERE repo_id = 30000001 ORDER BY kind, ref").fetchall()
+    assert refs == [('COMMIT', 'ours'), ('PR', '1')]
+    with database() as conn:
+        assert conn.execute('SELECT status FROM backfill_jobs WHERE repo_id = 30000001').fetchone() == ('DONE',)
+
+
+def test_backfill_marks_truncated_lists_and_retries_failed_jobs_a_day_later(database, monkeypatch):
+    send(EventProcessor(database), 'installation.created')
+    monkeypatch.setattr(backfill, 'MAX_PAGES', 1)
+    repo = '/repos/example-student/team-project'
+    full_page = [gh_commit(f'c{i}', f'commit {i}', '2026-10-01T00:00:00Z') for i in range(backfill.PER_PAGE)]
+    backfill.run_once(database, FakeGitHub({f'{repo}/commits': lambda params: full_page}), days=0, budget_seconds=30)
+    assert jobs(database)[30000001] == ('DONE', 100, 'truncated', 1)
+
+    gone = FakeGitHub({'/repos/example-student/team-project-private': lambda params: GitHubError(status=404)})
+    with database() as conn:
+        conn.execute("UPDATE backfill_jobs SET status = 'PENDING', next_attempt_at = now() WHERE repo_id = 30000002")
+    backfill.run_once(database, gone, days=0, budget_seconds=30)
+    assert jobs(database)[30000002][:3] == ('FAILED', None, 'http_404')
+    with database() as conn:
+        conn.execute("UPDATE backfill_jobs SET finished_at = now() - interval '2 days' WHERE repo_id = 30000002")
+        backfill.sweep(conn, 0)
+    assert jobs(database)[30000002] == ('PENDING', None, None, 0)
