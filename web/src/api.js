@@ -43,7 +43,7 @@ export function safeBanner(value) {
 
 export async function api(
   path,
-  { method = 'GET', body, csrf = '' } = {}
+  { method = 'GET', body, csrf = '', anonymous = false } = {}
 ) {
   const requestMethod = method.toUpperCase()
 
@@ -54,7 +54,8 @@ export async function api(
     'PUT',
   ].includes(requestMethod)
 
-  if (changing && !csrf) {
+  // anonymous: 세션이 생기기 전 요청 (운영자 로그인). 서버도 CSRF를 보지 않는다
+  if (changing && !csrf && !anonymous) {
     throw new Error(
       '로그인 정보가 만료되었습니다. 다시 로그인해 주세요.'
     )
@@ -87,14 +88,14 @@ export async function api(
   const data = await response.json().catch(() => ({}))
 
   if (!response.ok) {
+    // 서버가 준 안내 문구를 먼저 보여 준다 (잠김, 비밀번호 조건 등)
     const message =
-      response.status === 401
+      data.message ||
+      (response.status === 401
         ? 'GitHub 로그인이 필요합니다.'
         : response.status === 403
           ? '권한 없음'
-          : data.message ||
-            data.error ||
-            `API 오류 (${response.status})`
+          : data.error || `API 오류 (${response.status})`)
 
     const error = new Error(message)
     error.status = response.status

@@ -1,5 +1,6 @@
 
 import { useEffect, useState } from 'react'
+import QRCode from 'qrcode'
 import {
   API_BASE,
   INSTALL_URL,
@@ -77,6 +78,18 @@ const MENUS = {
     ['/guide/install', '설치 가이드'],
     ['/teams/public', '다른 팀 현황'],
   ],
+  GUEST: [
+    ['/', '홈'],
+    ['/guide/install', '설치 가이드'],
+    ['/teams/public', '다른 팀 현황'],
+  ],
+  SUPER_ADMIN: [
+    ['/admin', '전체 repo 통계'],
+    ['/admin/users', '참여자'],
+    ['/admin/operators', '운영자 계정'],
+    ['/admin/programs', '사업·프로그램 관리'],
+    ['/admin/audit', '감사 기록'],
+  ],
   ADMIN: [
     ['/admin', '전체 repo 통계'],
     ['/admin/users', '참여자'],
@@ -85,16 +98,44 @@ const MENUS = {
     ['/admin/banners', '배너 관리'],
     ['/admin/audit', '감사 기록'],
   ],
-  // 교수: 통계 열람만 (API STATS_ROLES와 같음)
+  // 교수: 관리자와 같되 직위 변경·감사 기록은 없음 (API와 같음)
   PROFESSOR: [
     ['/admin', '전체 repo 통계'],
     ['/admin/users', '참여자'],
+    ['/admin/programs', '사업·프로그램 관리'],
     ['/guide/install', '설치 가이드'],
   ],
 }
 
-// /admin(통계)을 볼 수 있는 역할. 나머지 /admin/* 관리 화면은 ADMIN만
-const STATS_ROLES = ['ADMIN', 'PROFESSOR']
+// 직위 (api app.py ROLES와 같음)
+const ROLE_LABELS = {
+  SUPER_ADMIN: '최고관리자',
+  ADMIN: '관리자',
+  PROFESSOR: '교수',
+  STUDENT: '학생',
+  GUEST: '일반',
+}
+
+// 통계·참여자·프로그램: 최고관리자·관리자·교수. 직위 변경·감사 기록: 최고관리자·관리자
+const STATS_ROLES = ['SUPER_ADMIN', 'ADMIN', 'PROFESSOR']
+const MANAGER_ROLES = ['SUPER_ADMIN', 'ADMIN']
+
+// 관리자 화면 경로별 권한 (나머지 /admin/*는 MANAGER_ROLES)
+const ADMIN_PAGE_ROLES = {
+  '/admin': STATS_ROLES,
+  '/admin/users': STATS_ROLES,
+  '/admin/programs': STATS_ROLES,
+  '/admin/operators': ['SUPER_ADMIN'],
+}
+
+// 비밀번호 보안 조건 (api operators.py password_problems와 같음)
+const PASSWORD_RULES = [
+  '12자 이상',
+  '영문 소문자·대문자·숫자·특수문자 중 3가지 이상',
+  'ID를 넣지 않기',
+  '같은 문자 4번 이상 연속 금지',
+  '지금(임시) 비밀번호와 다르게',
+]
 
 // 운영자(관리자·교수) 로그인 화면 주소. 메뉴·화면에 노출하지 않는다.
 // 주소를 숨기는 것은 노출을 줄이는 것뿐이고, 실제 권한은 서버가 users.role로 확인한다
@@ -275,6 +316,7 @@ export default function App() {
   const [myRepos, setMyRepos] = useState(null)
   // 회원가입 입력 (이름·학번·학과 + 동의)
   const [signupForm, setSignupForm] = useState({
+    role: '',
     name: '',
     student_id: '',
     department: '',
@@ -282,6 +324,25 @@ export default function App() {
   })
   // 관리자: 참여자 목록
   const [adminUsers, setAdminUsers] = useState([])
+  // 최고관리자: 운영자 ID 계정
+  const [operatorAccounts, setOperatorAccounts] = useState([])
+  const [operatorForm, setOperatorForm] = useState({
+    username: '',
+    name: '',
+    role: 'ADMIN',
+  })
+  // 방금 발급한 임시 비밀번호 (한 번만 보여 줌)
+  const [issuedPassword, setIssuedPassword] = useState(null)
+  // 운영자 로그인 단계: null(로그인 전) | PASSWORD_CHANGE | OTP_SETUP | OTP | ACTIVE
+  const [adminFlow, setAdminFlow] = useState({ stage: null, csrf: '' })
+  const [adminLogin, setAdminLogin] = useState({ username: '', password: '' })
+  const [adminPassword, setAdminPassword] = useState({
+    current: '',
+    next: '',
+    confirm: '',
+  })
+  const [adminOtp, setAdminOtp] = useState('')
+  const [otpSetup, setOtpSetup] = useState(null)
   const [installations, setInstallations] = useState([])
   const [installRepos, setInstallRepos] = useState([])
 
@@ -412,7 +473,7 @@ export default function App() {
         if (STATS_ROLES.includes(result.user?.role)) {
           window.history.replaceState({}, '', '/admin')
           setPath('/admin')
-        } else if (result.user?.role === 'STUDENT') {
+        } else if (result.user?.role === 'STUDENT' && !result.profile_required) {
           window.history.replaceState({}, '', '/my/repos')
           setPath('/my/repos')
         }
@@ -482,8 +543,12 @@ export default function App() {
         method: 'POST',
         csrf,
         body: {
+          role: signupForm.role || session?.user?.role,
           name: signupForm.name,
-          student_id: signupForm.student_id,
+          student_id:
+            (signupForm.role || session?.user?.role) === 'STUDENT'
+              ? signupForm.student_id
+              : null,
           department: signupForm.department,
           consent: signupForm.consent,
         },
@@ -507,12 +572,15 @@ export default function App() {
       ['/api/admin/overview', setOverview],
       ['/api/admin/programs', setAdminPrograms],
       ['/api/admin/users', setAdminUsers],
-      ...(currentRole === 'ADMIN'
+      ...(MANAGER_ROLES.includes(currentRole)
         ? [
             ['/api/admin/teams', setAdminTeams],
             ['/api/admin/banners', setAdminBanners],
             ['/api/admin/audit', setAuditLogs],
           ]
+        : []),
+      ...(currentRole === 'SUPER_ADMIN'
+        ? [['/api/admin/operators', setOperatorAccounts]]
         : []),
     ]
 
@@ -560,7 +628,7 @@ export default function App() {
 
       setMessage(successText)
 
-      if (role === 'ADMIN') {
+      if (STATS_ROLES.includes(role)) {
         await refreshAdmin(role)
       } else {
         const updatedSession = await refreshSession()
@@ -577,17 +645,94 @@ export default function App() {
   }
 
   // 운영자 로그인 화면: 로그아웃하고 GitHub 계정 선택 화면으로 (api가 prompt=select_account를 붙임)
-  async function switchAccount() {
+  // 운영자 로그인 단계 요청 (단계 세션의 CSRF 토큰을 쓴다)
+  async function adminStep(url, body, method = 'POST') {
+    setBusy(true)
+    setError('')
+
     try {
-      await api('/auth/logout', {
-        method: 'POST',
-        csrf,
+      const result = await api(url, {
+        method,
+        body,
+        csrf: adminFlow.csrf,
+        anonymous: url === '/auth/admin/login',
       })
-    } catch {
-      // 세션이 이미 없어도 그대로 진행
+
+      if (result.stage === 'ACTIVE') {
+        setAdminFlow({ stage: null, csrf: '' })
+        setAdminLogin({ username: '', password: '' })
+        setAdminOtp('')
+        setOtpSetup(null)
+        await refreshSession()
+        navigate('/admin')
+        return result
+      }
+
+      setAdminFlow({
+        stage: result.stage,
+        csrf: result.csrf_token || adminFlow.csrf,
+      })
+
+      if (result.stage === 'OTP_SETUP') {
+        await loadOtpSetup()
+      }
+
+      return result
+    } catch (err) {
+      setError(err.message)
+      return null
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function loadOtpSetup() {
+    const result = await api('/auth/admin/otp/setup')
+    const qr = await QRCode.toDataURL(result.otpauth_uri, { margin: 1, width: 220 })
+    setOtpSetup({ secret: result.secret, qr })
+  }
+
+  async function submitAdminPassword() {
+    if (adminPassword.next !== adminPassword.confirm) {
+      setError('새 비밀번호 두 칸이 다릅니다.')
+      return
     }
 
-    githubLogin(ADMIN_ENTRY)
+    const result = await adminStep('/auth/admin/password', {
+      current_password: adminPassword.current,
+      new_password: adminPassword.next,
+    })
+
+    if (result) {
+      setAdminPassword({ current: '', next: '', confirm: '' })
+    }
+  }
+
+  // 최고관리자: 운영자 계정 관리
+  async function operatorAction(method, url, body, successText) {
+    setBusy(true)
+    setError('')
+    setMessage('')
+
+    try {
+      const result = await api(url, { method, body, csrf })
+
+      if (result?.temp_password) {
+        setIssuedPassword({
+          username: result.item?.username || '',
+          password: result.temp_password,
+        })
+      }
+
+      setMessage(successText)
+      await refreshAdmin(role)
+      return true
+    } catch (err) {
+      setError(err.message)
+      return false
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function logout() {
@@ -707,6 +852,30 @@ export default function App() {
       })
       .catch(() => setPublicTeams([]))
   }, [])
+
+  // 운영자 로그인 화면: 새로 고쳐도 지금 단계를 이어서
+  useEffect(() => {
+    if (path !== ADMIN_ENTRY || isPreview) return
+
+    let cancelled = false
+
+    api('/auth/admin/state')
+      .then(async (state) => {
+        if (cancelled || !state.stage || state.stage === 'ACTIVE') return
+        setAdminFlow({ stage: state.stage, csrf: state.csrf_token })
+
+        if (state.stage === 'OTP_SETUP') {
+          const setup = await api('/auth/admin/otp/setup')
+          const qr = await QRCode.toDataURL(setup.otpauth_uri, { margin: 1, width: 220 })
+          if (!cancelled) setOtpSetup({ secret: setup.secret, qr })
+        }
+      })
+      .catch(() => {})
+
+    return () => {
+      cancelled = true
+    }
+  }, [path, isPreview])
 
   // 내 저장소 (로그인한 누구나, 학생은 동의 뒤)
   useEffect(() => {
@@ -2672,64 +2841,370 @@ export default function App() {
   function renderAdminEntry() {
     const user = session?.user
     const operator = STATS_ROLES.includes(user?.role)
+    const stage = adminFlow.stage
 
-    let guide =
-      '운영자로 등록된 GitHub 계정으로 로그인하세요. GitHub 화면에서 사용할 계정을 고를 수 있습니다.'
-
-    if (user && operator) {
-      guide = `권한: ${user.role}. 다른 계정으로 바꾸려면 '다른 계정으로 로그인'을 누르세요.`
-    } else if (user) {
-      guide =
-        '이 계정은 운영자로 등록되어 있지 않습니다. 운영자에게 등록을 요청하거나 다른 계정으로 로그인하세요.'
+    if (operator && !stage) {
+      return (
+        <>
+          <h1 className="page-title">운영자 로그인</h1>
+          <Panel title={`${user.name || user.login} · ${ROLE_LABELS[user.role]}로 로그인되어 있습니다.`}>
+            <div className="button-group">
+              <button className="primary-button" onClick={() => navigate('/admin')}>
+                관리자 화면으로
+              </button>
+              <button className="secondary-button" onClick={logout}>
+                로그아웃
+              </button>
+            </div>
+          </Panel>
+        </>
+      )
     }
 
     return (
       <>
         <h1 className="page-title">운영자 로그인</h1>
 
-        <Panel
-          title={
-            user
-              ? `${user.login} 계정으로 로그인되어 있습니다.`
-              : 'GitHub 계정으로 로그인합니다.'
-          }
-        >
-          <p>{guide}</p>
-
-          <div className="button-group">
-            {operator && (
-              <button
-                className="primary-button"
-                onClick={() => navigate('/admin')}
-              >
-                관리자 화면으로
+        {!stage && (
+          <Panel
+            title="ID와 비밀번호"
+            description="운영자 ID 계정으로 로그인합니다. 5번 틀리면 15분 동안 잠깁니다. 다음 단계에서 OTP 코드를 입력합니다."
+          >
+            <form
+              className="form-grid"
+              onSubmit={(event) => {
+                event.preventDefault()
+                adminStep('/auth/admin/login', {
+                  username: adminLogin.username,
+                  password: adminLogin.password,
+                }).then(() => setAdminLogin({ ...adminLogin, password: '' }))
+              }}
+            >
+              <label>
+                ID
+                <input
+                  required
+                  autoComplete="username"
+                  value={adminLogin.username}
+                  onChange={(event) =>
+                    setAdminLogin({ ...adminLogin, username: event.target.value })
+                  }
+                />
+              </label>
+              <label>
+                비밀번호
+                <input
+                  required
+                  type="password"
+                  autoComplete="current-password"
+                  value={adminLogin.password}
+                  onChange={(event) =>
+                    setAdminLogin({ ...adminLogin, password: event.target.value })
+                  }
+                />
+              </label>
+              <button className="primary-button" disabled={busy}>
+                다음
               </button>
-            )}
+            </form>
+          </Panel>
+        )}
 
-            {user ? (
-              <>
-                <button
-                  className="secondary-button"
-                  onClick={switchAccount}
-                >
-                  다른 계정으로 로그인
-                </button>
-                <button
-                  className="secondary-button"
-                  onClick={logout}
-                >
-                  로그아웃
-                </button>
-              </>
+        {stage === 'PASSWORD_CHANGE' && (
+          <Panel
+            title="비밀번호 변경"
+            description="임시 비밀번호로 로그인했습니다. 보안 조건에 맞는 새 비밀번호로 바꿔야 계속할 수 있습니다."
+          >
+            <ul className="rule-list">
+              {PASSWORD_RULES.map((rule) => (
+                <li key={rule}>{rule}</li>
+              ))}
+            </ul>
+            <form
+              className="form-grid"
+              onSubmit={(event) => {
+                event.preventDefault()
+                submitAdminPassword()
+              }}
+            >
+              <label>
+                지금(임시) 비밀번호
+                <input
+                  required
+                  type="password"
+                  autoComplete="current-password"
+                  value={adminPassword.current}
+                  onChange={(event) =>
+                    setAdminPassword({ ...adminPassword, current: event.target.value })
+                  }
+                />
+              </label>
+              <label>
+                새 비밀번호
+                <input
+                  required
+                  type="password"
+                  minLength={12}
+                  autoComplete="new-password"
+                  value={adminPassword.next}
+                  onChange={(event) =>
+                    setAdminPassword({ ...adminPassword, next: event.target.value })
+                  }
+                />
+              </label>
+              <label>
+                새 비밀번호 확인
+                <input
+                  required
+                  type="password"
+                  minLength={12}
+                  autoComplete="new-password"
+                  value={adminPassword.confirm}
+                  onChange={(event) =>
+                    setAdminPassword({ ...adminPassword, confirm: event.target.value })
+                  }
+                />
+              </label>
+              <button className="primary-button" disabled={busy}>
+                비밀번호 바꾸기
+              </button>
+            </form>
+          </Panel>
+        )}
+
+        {stage === 'OTP_SETUP' && (
+          <Panel
+            title="OTP 등록"
+            description="Google Authenticator 같은 OTP 앱으로 QR 코드를 찍고, 앱에 나온 6자리 코드를 넣으세요. 다음 로그인부터는 이 코드가 있어야 합니다."
+          >
+            {otpSetup ? (
+              <div className="otp-setup">
+                <img src={otpSetup.qr} alt="OTP 등록 QR 코드" width={220} height={220} />
+                <p>
+                  QR을 찍을 수 없으면 앱에 이 키를 직접 넣으세요: <code>{otpSetup.secret}</code>
+                </p>
+              </div>
             ) : (
-              <button
-                className="primary-button"
-                onClick={() => githubLogin(ADMIN_ENTRY)}
-              >
-                GitHub로 로그인
-              </button>
+              <Empty>OTP 키를 만드는 중...</Empty>
             )}
-          </div>
+            {renderOtpForm('/auth/admin/otp/setup', '등록하고 로그인')}
+          </Panel>
+        )}
+
+        {stage === 'OTP' && (
+          <Panel title="OTP 코드" description="OTP 앱에 나온 6자리 코드를 넣으세요.">
+            {renderOtpForm('/auth/admin/otp', '로그인')}
+          </Panel>
+        )}
+
+        {stage && (
+          <button
+            className="secondary-button"
+            onClick={async () => {
+              await logout()
+              setAdminFlow({ stage: null, csrf: '' })
+              setOtpSetup(null)
+            }}
+          >
+            처음부터 다시
+          </button>
+        )}
+      </>
+    )
+  }
+
+  function renderOtpForm(url, label) {
+    return (
+      <form
+        className="form-grid"
+        onSubmit={(event) => {
+          event.preventDefault()
+          adminStep(url, { code: adminOtp.trim() }).then(() => setAdminOtp(''))
+        }}
+      >
+        <label>
+          6자리 코드
+          <input
+            required
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            pattern="[0-9]{6}"
+            maxLength={6}
+            value={adminOtp}
+            onChange={(event) => setAdminOtp(event.target.value.replace(/[^0-9]/g, ''))}
+          />
+        </label>
+        <button className="primary-button" disabled={busy}>
+          {label}
+        </button>
+      </form>
+    )
+  }
+
+  function renderOperators() {
+    const statusOf = (account) =>
+      [
+        account.disabled && '비활성',
+        account.locked && '잠김',
+        account.must_change_password && '임시 비밀번호',
+        !account.otp_enabled && 'OTP 미등록',
+      ]
+        .filter(Boolean)
+        .join(', ') || '정상'
+
+    return (
+      <>
+        <h1 className="page-title">운영자 계정</h1>
+
+        {issuedPassword && (
+          <Panel
+            title="임시 비밀번호 (지금만 보입니다)"
+            description="이 창을 닫으면 다시 볼 수 없습니다. 메신저에 붙이지 말고 직접 전달하세요. 72시간 안에 첫 로그인을 해야 하고, 로그인하면 바로 바꿔야 합니다."
+          >
+            <p>
+              {issuedPassword.username && <>ID <code>{issuedPassword.username}</code> · </>}
+              임시 비밀번호 <code>{issuedPassword.password}</code>
+            </p>
+            <button className="secondary-button" onClick={() => setIssuedPassword(null)}>
+              확인했습니다 (닫기)
+            </button>
+          </Panel>
+        )}
+
+        <Panel title="관리자·교수 ID 만들기" description="ID는 영문 소문자로 시작하고 영문 소문자·숫자·. _ - 로 4~32자입니다.">
+          <form
+            className="form-grid"
+            onSubmit={async (event) => {
+              event.preventDefault()
+              const saved = await operatorAction(
+                'POST',
+                '/api/admin/operators',
+                operatorForm,
+                `${operatorForm.username} 계정을 만들었습니다.`
+              )
+              if (saved) setOperatorForm({ username: '', name: '', role: 'ADMIN' })
+            }}
+          >
+            <label>
+              ID
+              <input
+                required
+                pattern="[a-z][a-z0-9._\-]{3,31}"
+                value={operatorForm.username}
+                onChange={(event) =>
+                  setOperatorForm({ ...operatorForm, username: event.target.value.toLowerCase() })
+                }
+              />
+            </label>
+            <label>
+              이름(표시)
+              <input
+                required
+                maxLength={50}
+                value={operatorForm.name}
+                onChange={(event) => setOperatorForm({ ...operatorForm, name: event.target.value })}
+              />
+            </label>
+            <label>
+              직위
+              <select
+                value={operatorForm.role}
+                onChange={(event) => setOperatorForm({ ...operatorForm, role: event.target.value })}
+              >
+                <option value="ADMIN">관리자</option>
+                <option value="PROFESSOR">교수</option>
+              </select>
+            </label>
+            <button className="primary-button" disabled={busy}>
+              만들고 임시 비밀번호 발급
+            </button>
+          </form>
+        </Panel>
+
+        <Panel title="운영자 ID 계정">
+          <DataTable
+            headers={['ID', '이름', '직위', '상태', '마지막 로그인', '관리']}
+            rows={operatorAccounts.map((account) => {
+              const fixed = account.role === 'SUPER_ADMIN' || account.id === session?.user?.id
+
+              return [
+                account.username,
+                account.name || '-',
+                ROLE_LABELS[account.role] || account.role,
+                statusOf(account),
+                account.last_login_at ? formatDate(account.last_login_at) : '-',
+                fixed ? (
+                  '-'
+                ) : (
+                  <div className="button-group" key="actions">
+                    <select
+                      value={account.role}
+                      disabled={busy}
+                      onChange={(event) =>
+                        operatorAction(
+                          'PATCH',
+                          `/api/admin/operators/${account.id}`,
+                          { role: event.target.value },
+                          `${account.username}의 직위를 바꿨습니다.`
+                        )
+                      }
+                    >
+                      <option value="ADMIN">관리자</option>
+                      <option value="PROFESSOR">교수</option>
+                    </select>
+                    <button
+                      className="secondary-button"
+                      disabled={busy}
+                      onClick={() =>
+                        operatorAction(
+                          'POST',
+                          `/api/admin/operators/${account.id}/reset-password`,
+                          undefined,
+                          `${account.username}의 임시 비밀번호를 다시 발급했습니다.`
+                        ).then(() =>
+                          setIssuedPassword((issued) =>
+                            issued ? { ...issued, username: account.username } : issued
+                          )
+                        )
+                      }
+                    >
+                      임시 비밀번호 재발급
+                    </button>
+                    <button
+                      className="secondary-button"
+                      disabled={busy}
+                      onClick={() =>
+                        operatorAction(
+                          'POST',
+                          `/api/admin/operators/${account.id}/reset-otp`,
+                          undefined,
+                          `${account.username}의 OTP를 초기화했습니다. 다음 로그인 때 다시 등록합니다.`
+                        )
+                      }
+                    >
+                      OTP 초기화
+                    </button>
+                    <button
+                      className="secondary-button"
+                      disabled={busy}
+                      onClick={() =>
+                        operatorAction(
+                          'PATCH',
+                          `/api/admin/operators/${account.id}`,
+                          { disabled: !account.disabled },
+                          account.disabled
+                            ? `${account.username}을(를) 다시 쓰게 했습니다.`
+                            : `${account.username}을(를) 비활성화했습니다.`
+                        )
+                      }
+                    >
+                      {account.disabled ? '활성화' : '비활성화'}
+                    </button>
+                  </div>
+                ),
+              ]
+            })}
+          />
         </Panel>
       </>
     )
@@ -2765,7 +3240,7 @@ export default function App() {
 
         <Panel
           title="가입 정보 입력"
-          description={`GitHub 계정 ${session?.user?.login || ''}으로 가입합니다. 아래 정보를 넣어야 가입이 끝납니다.`}
+          description={`GitHub 계정 ${session?.user?.login || ''}으로 가입합니다. 학생이면 이름·학번·학과, 일반이면 이름·소속을 넣어야 가입이 끝납니다.`}
         >
           <form
             className="form-grid"
@@ -2787,22 +3262,50 @@ export default function App() {
               />
             </label>
 
-            <label>
-              학번
-              <input
-                required
-                inputMode="numeric"
-                pattern="[0-9]{6,12}"
-                title="숫자 6~12자리"
-                value={signupForm.student_id}
-                onChange={(event) =>
-                  setSignupForm({ ...signupForm, student_id: event.target.value.trim() })
-                }
-              />
-            </label>
+            {!session?.registered && (
+              <fieldset className="role-choice">
+                <legend>가입 구분</legend>
+                <label>
+                  <input
+                    type="radio"
+                    name="signup-role"
+                    required
+                    checked={signupForm.role === 'STUDENT'}
+                    onChange={() => setSignupForm({ ...signupForm, role: 'STUDENT' })}
+                  />
+                  학생 (사업 참여 학생)
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="signup-role"
+                    required
+                    checked={signupForm.role === 'GUEST'}
+                    onChange={() => setSignupForm({ ...signupForm, role: 'GUEST' })}
+                  />
+                  일반 (교수·직원 등. 교수는 일반으로 가입하면 관리자가 교수로 바꿉니다)
+                </label>
+              </fieldset>
+            )}
+
+            {(signupForm.role || session?.user?.role) === 'STUDENT' && (
+              <label>
+                학번
+                <input
+                  required
+                  inputMode="numeric"
+                  pattern="[0-9]{6,12}"
+                  title="숫자 6~12자리"
+                  value={signupForm.student_id}
+                  onChange={(event) =>
+                    setSignupForm({ ...signupForm, student_id: event.target.value.trim() })
+                  }
+                />
+              </label>
+            )}
 
             <label>
-              학과
+              {(signupForm.role || session?.user?.role) === 'STUDENT' ? '학과' : '학과(소속)'}
               <input
                 required
                 maxLength={50}
@@ -2858,16 +3361,38 @@ export default function App() {
 
         <Panel
           title="가입한 사용자"
-          description="회원가입 정보는 운영자와 교수만 볼 수 있습니다. 내 저장소는 그 사용자가 GitHub에서 접근할 수 있는, 수집 중인 저장소 수입니다."
+          description="GitHub로 가입한 계정입니다. 회원가입 정보는 운영자만 볼 수 있습니다. 최고관리자·관리자는 직위를 바꿀 수 있습니다(관리자까지, 자기 자신과 최고관리자 계정은 제외). 운영자 ID 계정은 '운영자 계정'에서 관리합니다."
         >
           <DataTable
-            headers={['GitHub', '이름', '학번', '학과', '역할', '내 저장소', '가입']}
+            headers={['GitHub', '이름', '학번', '학과(소속)', '직위', '내 저장소', '가입']}
             rows={adminUsers.map((user) => [
               user.login,
               user.name || '-',
               user.student_id || '-',
               user.department || '-',
-              user.role,
+              (user.role_options || []).length > 0 ? (
+                <select
+                  key="role"
+                  value={user.role}
+                  disabled={busy}
+                  onChange={(event) =>
+                    mutate(
+                      'PATCH',
+                      `/api/admin/users/${user.id}`,
+                      { role: event.target.value },
+                      `${user.login}의 직위를 ${ROLE_LABELS[event.target.value]}(으)로 바꿨습니다.`
+                    )
+                  }
+                >
+                  {user.role_options.map((option) => (
+                    <option key={option} value={option}>
+                      {ROLE_LABELS[option]}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                ROLE_LABELS[user.role] || user.role
+              ),
               user.repos ?? 0,
               user.registered_at ? formatDate(user.registered_at) : '가입 정보 없음',
             ])}
@@ -3006,7 +3531,15 @@ export default function App() {
     if (path === ADMIN_ENTRY) return renderAdminEntry()
 
     if (path === '/my/repos') {
-      return session?.user ? renderMyRepos() : renderLoginNeeded()
+      if (!session?.user) return renderLoginNeeded()
+      if (role === 'GUEST') {
+        return (
+          <Panel title="일반 계정입니다.">
+            일반(게스트) 계정은 저장소를 프로그램에 지정할 수 없습니다. 사업 참여 학생이라면 운영자에게 학생으로 바꿔 달라고 요청하세요.
+          </Panel>
+        )
+      }
+      return renderMyRepos()
     }
 
     if (path === '/guide/install') {
@@ -3024,16 +3557,13 @@ export default function App() {
       /^\/teams\/\d+$/.test(path) ||
       /^\/projects\/\d+$/.test(path)
 
-    const allowed =
-      path === '/admin' || path === '/admin/users'
-        ? STATS_ROLES.includes(role)
-        : role === 'ADMIN'
+    const allowed = (ADMIN_PAGE_ROLES[path] || MANAGER_ROLES).includes(role)
 
-    // 운영자가 아니면 관리자 화면이 있다는 것도 드러내지 않는다 (교수는 통계 외 관리 화면만 '권한 없음')
+    // 운영자가 아니면 관리자 화면이 있다는 것도 드러내지 않는다 (운영자에게는 '권한 없음')
     if (adminOnly && !allowed) {
-      return role === 'PROFESSOR' ? (
+      return STATS_ROLES.includes(role) ? (
         <Panel title="권한 없음">
-          관리자 계정으로 로그인해야 이용할 수 있습니다.
+          이 화면을 쓸 권한이 없습니다.
         </Panel>
       ) : (
         renderNotFound()
@@ -3073,6 +3603,8 @@ export default function App() {
     if (path === '/admin') return renderAdminHome()
 
     if (path === '/admin/users') return renderAdminUsers()
+
+    if (path === '/admin/operators') return renderOperators()
 
     if (path === '/admin/programs') {
       return renderPrograms()
@@ -3129,9 +3661,9 @@ export default function App() {
           <div className="login-area">
             {role !== 'PUBLIC' && (
               <span className="role-badge">
-                {session?.user?.login
-                  ? `${session.user.login} · ${role}`
-                  : role}
+                {session?.user
+                  ? `${session.user.name || session.user.login} · ${ROLE_LABELS[role] || role}`
+                  : ROLE_LABELS[role] || role}
                 {isPreview ? ' 미리보기' : ''}
               </span>
             )}
