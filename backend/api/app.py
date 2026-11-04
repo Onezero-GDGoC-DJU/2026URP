@@ -146,6 +146,24 @@ def require_admin_writer(request):
     return user, None
 
 
+def check_csrf(request, session):
+    return hmac.compare_digest(request.headers.get("x-csrf-token", ""), auth.csrf_token(session))
+
+
+def replace_user_repos(user_id, repo_ids):
+    """로그인할 때 GitHub에서 받은 '이 사용자가 접근할 수 있는 저장소'로 바꾼다 (참여자 프로그램 지정 권한)."""
+    try:
+        with connect() as conn, conn.transaction():
+            conn.execute("DELETE FROM user_repos WHERE user_id = %s", (user_id,))
+            conn.execute("INSERT INTO user_repos (user_id, repo_id) SELECT %s, unnest(%s::bigint[])",
+                         (user_id, list(repo_ids)))
+    except psycopg.errors.UndefinedTable as exc:
+        raise DbNotReady("db_not_ready") from exc
+    except psycopg.OperationalError as exc:
+        log.warning("db unavailable", extra={"fields": {"error": type(exc).__name__}})
+        raise DbNotReady("db_unavailable") from exc
+
+
 def audit(user, action, target):
     """관리 화면에서 바꾼 것을 남긴다 (audit_logs, 감사 기록 화면)."""
     query("INSERT INTO audit_logs (actor_user_id, action, target) VALUES (%s, %s, %s) RETURNING id",
@@ -246,7 +264,10 @@ def github_callback(request: Request, code: str | None = None, state: str | None
             user = query("""INSERT INTO users(github_id, login) VALUES (%s, %s)
                             ON CONFLICT (github_id) DO UPDATE SET login = EXCLUDED.login
                             RETURNING id, role""", (profile["github_id"], profile["login"]), one=True)
-            log.info("login", extra={"fields": {"user_id": user["id"], "role": user["role"]}})
+            if profile.get("repo_ids") is not None:
+                replace_user_repos(user["id"], profile["repo_ids"])
+            log.info("login", extra={"fields": {"user_id": user["id"], "role": user["role"],
+                                                "repos": len(profile.get("repo_ids") or [])}})
             response = RedirectResponse(saved["next"], status_code=302)
             set_cookie(response, auth.SESSION_COOKIE, auth.new_session(user["id"]), auth.SESSION_TTL)
     response.delete_cookie(auth.STATE_COOKIE, path="/auth/github")
@@ -330,14 +351,15 @@ WHERE (%(status)s::text IS NULL OR r.status = %(status)s)
   AND (%(repo_id)s::bigint IS NULL OR r.repo_id = %(repo_id)s)
   AND (%(team_id)s::bigint IS NULL OR i.team_id = %(team_id)s)
   AND (%(program_id)s::bigint IS NULL OR r.program_id = %(program_id)s)
+  AND (%(repo_ids)s::bigint[] IS NULL OR r.repo_id = ANY(%(repo_ids)s))
 GROUP BY r.repo_id, i.installation_id, t.id, p.id
 ORDER BY max(a.occurred_at) DESC NULLS LAST, r.full_name
 """
 
 
-def repo_stats(status=None, repo_id=None, team_id=None, program_id=None):
+def repo_stats(status=None, repo_id=None, team_id=None, program_id=None, repo_ids=None):
     rows = query(REPO_STATS_SQL, {"status": status, "repo_id": repo_id, "team_id": team_id,
-                                  "program_id": program_id})
+                                  "program_id": program_id, "repo_ids": repo_ids})
     return [isoformat_row(row) for row in rows]
 
 
@@ -398,6 +420,57 @@ def update_repo(request: Request, body: RepoPatch, repo_id: int = Path(ge=1, le=
     if row is None:
         return error(404, "not_found")
     audit(user, "REPO_PROGRAM_SET", f"repo:{repo_id} program:{body.program_id or '-'}")
+    return row
+
+
+# ---------------------------------------------------------------------------- 참여자: 동의, 내 저장소
+
+@app.post("/api/me/consent")
+def consent(request: Request):
+    """수집·공개 범위 안내에 동의 (users.consented_at). 이미 동의했으면 그대로 204."""
+    user, session = current_user(request)
+    if user is None:
+        return error(401, "unauthorized", "로그인이 필요합니다.")
+    if not check_csrf(request, session):
+        return error(403, "csrf", "CSRF 토큰이 올바르지 않습니다.")
+    query("UPDATE users SET consented_at = now() WHERE id = %s AND consented_at IS NULL RETURNING id",
+          (user["id"],), one=True)
+    return Response(status_code=204)
+
+
+@app.get("/api/my/repos")
+def my_repos(request: Request):
+    """내가 GitHub에서 접근할 수 있고 App이 설치되어 수집 중인 저장소 (로그인할 때 확인한 목록)."""
+    user, _ = current_user(request)
+    if user is None:
+        return error(401, "unauthorized", "로그인이 필요합니다.")
+    access = query("SELECT repo_id, checked_at FROM user_repos WHERE user_id = %s", (user["id"],))
+    ids = [row["repo_id"] for row in access]
+    return {"items": repo_stats(status="LINKED", repo_ids=ids) if ids else [],
+            "checked_at": iso(max((row["checked_at"] for row in access), default=None))}
+
+
+@app.patch("/api/my/repos/{repo_id}")
+def update_my_repo(request: Request, body: RepoPatch, repo_id: int = Path(ge=1, le=MAX_ID)):
+    """내 저장소를 모집 중인 사업·프로그램에 지정하거나(null이면) 해제한다."""
+    user, session = current_user(request)
+    if user is None:
+        return error(401, "unauthorized", "로그인이 필요합니다.")
+    if not check_csrf(request, session):
+        return error(403, "csrf", "CSRF 토큰이 올바르지 않습니다.")
+    if user["role"] == "STUDENT" and user["consented_at"] is None:
+        return error(403, "consent_required", "수집·공개 범위 안내에 먼저 동의해야 합니다.")
+    if not query("SELECT 1 AS ok FROM user_repos WHERE user_id = %s AND repo_id = %s", (user["id"], repo_id), one=True):
+        return error(404, "not_found")  # 내 저장소가 아니면 있는지도 알려 주지 않는다
+    if body.program_id is not None:
+        program = query("SELECT is_open FROM programs WHERE id = %s", (body.program_id,), one=True)
+        if not program or not program["is_open"]:
+            return error(400, "unknown_program", "모집 중인 프로그램이 아닙니다.")
+    row = query("""UPDATE repos SET program_id = %s WHERE repo_id = %s AND status = 'LINKED'
+                   RETURNING repo_id, program_id""", (body.program_id, repo_id), one=True)
+    if row is None:
+        return error(404, "not_found")
+    audit(user, "REPO_PROGRAM_SET", f"repo:{repo_id} program:{body.program_id or '-'} by:owner")
     return row
 
 

@@ -676,6 +676,78 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/me/consent:
+    post:
+      tags: [auth]
+      x-stage: P0
+      summary: 수집·공개 범위 안내에 동의 (users.consented_at). 이미 동의했으면 그대로 204
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Csrf" }]
+      responses:
+        "204": { description: 동의함 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/my/repos:
+    get:
+      tags: [installations]
+      x-stage: P1
+      summary: 내 저장소 (로그인한 사용자). GitHub에서 내 계정이 접근할 수 있고 App이 설치되어 수집 중(LINKED)인 저장소와 통계
+      description: |
+        접근 가능 여부는 로그인할 때 사용자 토큰으로 `GET /user/installations`, `GET /user/installations/{id}/repositories`를 읽어
+        user_repos에 저장한 것이다 (토큰은 저장하지 않음). 새로 설치한 저장소는 다시 로그인하면 보인다.
+      security: [{ session: [] }]
+      responses:
+        "200":
+          description: 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, checked_at]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/AdminRepoStats" } }
+                  checked_at: { type: [string, "null"], format: date-time, description: GitHub에서 확인한 시각 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/my/repos/{repo_id}:
+    patch:
+      tags: [installations]
+      x-stage: P1
+      summary: 내 저장소를 모집 중인 사업·프로그램에 지정 (null이면 해제). audit_logs 기록 (REPO_PROGRAM_SET ... by:owner)
+      description: |
+        내 저장소(user_repos)가 아니거나 LINKED가 아니면 404. 모집 중(is_open)이 아니거나 없는 프로그램이면 400 `unknown_program`.
+        STUDENT가 동의 전이면 403 `consent_required`.
+      security: [{ session: [] }]
+      parameters:
+        - { name: repo_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+        - { $ref: "#/components/parameters/Csrf" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [program_id]
+              properties:
+                program_id: { type: [integer, "null"], format: int64, minimum: 1 }
+      responses:
+        "200":
+          description: 지정됨
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [repo_id, program_id]
+                properties:
+                  repo_id: { type: integer, format: int64 }
+                  program_id: { type: [integer, "null"], format: int64 }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/admin/programs:
     get:
       tags: [admin]
