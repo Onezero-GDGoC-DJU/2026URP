@@ -185,7 +185,9 @@ def test_tampered_or_expired_session_is_rejected(client, monkeypatch):
 def test_me_and_logout_with_csrf(client, monkeypatch):
     login_as(client, monkeypatch, "STUDENT")
     body = client.get("/api/me").json()
-    assert body["user"] == {"id": 1, "github_id": 20000001, "login": "example-admin", "role": "STUDENT"}
+    assert body["user"] == {"id": 1, "github_id": 20000001, "login": "example-admin", "role": "STUDENT",
+                            "name": "홍길동"}
+    assert body["auth"] == "github"
     assert body["teams"] == [] and body["consent_required"] is True and body["csrf_token"]
     assert client.post("/auth/logout", headers={"X-CSRF-Token": "wrong"}).status_code == 403
     response = client.post("/auth/logout", headers={"X-CSRF-Token": body["csrf_token"]})
@@ -366,7 +368,7 @@ def test_program_list_is_for_stats_readers(client, monkeypatch):
 
 def test_program_create_needs_admin_and_csrf(client, monkeypatch):
     body = {"year": 2026, "business": " SW중심대학 ", "name": "오픈소스 프로젝트", "is_open": True}
-    _, csrf = as_admin(client, monkeypatch, [], role="PROFESSOR")
+    _, csrf = as_admin(client, monkeypatch, [], role="STUDENT")  # 교수는 프로그램 관리 가능, 학생은 불가
     assert client.post("/api/admin/programs", json=body, headers=csrf).status_code == 403
     _, csrf = as_admin(client, monkeypatch, [])
     response = client.post("/api/admin/programs", json=body)
@@ -573,7 +575,10 @@ def test_signup_saves_profile_and_consent_without_logging_it(client, monkeypatch
     conn, csrf = as_admin(client, monkeypatch, [[{"id": 1}], [{"id": 7}]], role="STUDENT")
     conn.results[0] = student(consented=False, profile=False)
     assert client.post("/api/me/profile", json=SIGNUP, headers=csrf).status_code == 204
-    assert conn.params[1] == ("홍길동", "20261234", "컴퓨터공학과", True, 1)  # 앞뒤 공백 제거
+    saved = conn.params[1]
+    assert (saved["name"], saved["sid"], saved["dept"], saved["role"], saved["consent"], saved["id"]) == (
+        "홍길동", "20261234", "컴퓨터공학과", "STUDENT", True, 1)  # 앞뒤 공백 제거
+    assert saved["first"] is True and saved["old"] == "STUDENT" and saved["changed"] == "user:1 %"
     assert conn.params[2] == (1, "PROFILE_SET", "user:1")
     logged = json.dumps([r.getMessage() for r in api_log] + [getattr(r, "fields", {}) for r in api_log],
                         ensure_ascii=False)

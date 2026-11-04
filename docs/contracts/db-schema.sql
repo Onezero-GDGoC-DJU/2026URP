@@ -162,3 +162,53 @@ ALTER TABLE users ADD COLUMN student_id text NULL;
 ALTER TABLE users ADD COLUMN department text NULL;
 ALTER TABLE users ADD COLUMN registered_at timestamptz NULL;
 ALTER TABLE users ADD CONSTRAINT users_student_id_key UNIQUE (student_id);
+
+-- 운영자 ID 계정과 직위 5단계 (11/4)
+-- 직위: SUPER_ADMIN(최고관리자) > ADMIN(관리자, 사업단) > PROFESSOR(교수) > STUDENT(학생) > GUEST(일반)
+--   - GitHub 계정(github_id 있음): 가입할 때 학생/일반을 고른다. 관리자가 교수·관리자로 올릴 수 있다 (최고관리자 제외)
+--   - 운영자 ID 계정(github_id 없음, operator_credentials): 최고관리자가 만들고 임시 비밀번호를 발급한다.
+--     ID/PW + OTP(TOTP)로만 로그인. 첫 최고관리자는 'sgd admin bootstrap'으로 만든다
+-- 비밀번호는 scrypt 해시만 저장한다. OTP 비밀키는 SESSION_SECRET에서 만든 키로 암호화(AES-GCM)해 저장한다.
+-- operator_sessions.id_hash: 세션 토큰의 SHA-256 (토큰 자체는 저장하지 않음). 로그아웃·비밀번호 변경 때 지운다.
+-- login_attempts: IP별 로그인 실패 기록 (15분 동안 20번 넘으면 그 IP는 잠시 막음). 하루 지난 것은 지운다.
+ALTER TABLE users ALTER COLUMN github_id DROP NOT NULL;
+ALTER TABLE users ALTER COLUMN role SET DEFAULT 'GUEST';
+ALTER TABLE users DROP CONSTRAINT users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check
+    CHECK (role IN ('SUPER_ADMIN', 'ADMIN', 'PROFESSOR', 'STUDENT', 'GUEST'));
+
+CREATE TABLE operator_credentials (
+    user_id                  bigint      PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    username                 text        NOT NULL UNIQUE,              -- 로그인 ID (소문자)
+    password_hash            text        NOT NULL,                     -- scrypt$<log2 N>$<r>$<p>$<salt>$<hash>
+    must_change_password     boolean     NOT NULL DEFAULT true,        -- 임시 비밀번호면 true (로그인하면 바꿔야 함)
+    temp_password_expires_at timestamptz NULL,                         -- 임시 비밀번호 만료 (발급 72시간 뒤)
+    totp_secret              text        NULL,                         -- 암호화한 OTP 비밀키 (등록 전 NULL)
+    totp_enabled_at          timestamptz NULL,
+    totp_last_step           bigint      NULL,                         -- 마지막으로 쓴 OTP 시간 단계 (재사용 방지)
+    failed_attempts          integer     NOT NULL DEFAULT 0,           -- 연속 비밀번호 실패 (5번이면 15분 잠금)
+    otp_failed_attempts      integer     NOT NULL DEFAULT 0,           -- 연속 OTP 실패 (비밀번호가 맞아도 줄지 않음, 5번이면 잠금)
+    locked_until             timestamptz NULL,
+    disabled_at              timestamptz NULL,
+    password_changed_at      timestamptz NULL,
+    last_login_at            timestamptz NULL,
+    created_by               bigint      NULL REFERENCES users (id),
+    created_at               timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE operator_sessions (
+    id_hash      text        PRIMARY KEY,
+    user_id      bigint      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    stage        text        NOT NULL CHECK (stage IN ('PASSWORD_CHANGE', 'OTP_SETUP', 'OTP', 'ACTIVE')),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    last_seen_at timestamptz NOT NULL DEFAULT now(),                   -- 30분 동안 요청이 없으면 끝
+    expires_at   timestamptz NOT NULL,                                 -- 로그인 8시간 뒤 끝
+    ip           text        NULL
+);
+CREATE INDEX operator_sessions_user_id_idx ON operator_sessions (user_id);
+
+CREATE TABLE login_attempts (
+    ip text        NOT NULL,
+    at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX login_attempts_ip_at_idx ON login_attempts (ip, at);

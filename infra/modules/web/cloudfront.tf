@@ -13,7 +13,7 @@ locals {
   # AWS 관리형 정책 ID (고정값)
   cache_disabled           = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # Managed-CachingDisabled
   cache_optimized          = "658327ea-f89d-4fab-a63d-7e88639e58f6" # Managed-CachingOptimized
-  origin_request_all       = "216adef6-5c7f-47e4-b989-5492eafa07d3" # Managed-AllViewer
+  origin_request_all       = "33f36d7e-f396-46d9-90e0-52428a34d9dc" # Managed-AllViewerAndCloudFrontHeaders-2022-06 (CloudFront-Viewer-Address: 운영자 로그인 IP 제한)
   response_security_header = "67f7725c-6f97-4210-82d7-5512b31e9d03" # Managed-SecurityHeadersPolicy
 }
 
