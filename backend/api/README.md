@@ -1,6 +1,6 @@
-# api (C: 웹 API)
+# api (웹 API, A)
 
-OAuth 로그인, 팀/프로젝트/repo, 활동 조회, 관리자 API. 언어/프레임워크는 C가 정한다. 이 폴더에 코드와 `Dockerfile`을 두면 로컬과 AWS에 그대로 올라간다.
+OAuth 로그인, 팀/프로젝트/repo, 활동 조회, 관리자 API. Python(FastAPI)으로 구현한다. 이 폴더에 코드와 `Dockerfile`을 두면 로컬과 AWS에 그대로 올라간다.
 
 ## 먼저 읽을 것
 
@@ -26,9 +26,11 @@ IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080
 
 ## M1 할 일 (11/5)
 
-- [ ] `GET /api/health` → 200 `{"status":"ok"}` (DB가 없어도 200)
-- [ ] `GET /api/version` → `{"version": APP_VERSION}`
-- [ ] `GET /api/installations` → `Authorization: Bearer <ADMIN_TOKEN>`이 맞을 때만, 설치와 repo 목록 (시연 기준 #6)
+- [x] `GET /api/health` → 200 `{"status":"ok"}` (DB가 없어도 200)
+- [x] `GET /api/version` → `{"version": APP_VERSION}`
+- [x] `GET /api/installations` → `Authorization: Bearer <ADMIN_TOKEN>`이 맞을 때만, 설치와 repo 목록 (시연 기준 #6). 토큰 없음 401, 틀림 403, 테이블 없음/DB 끊김 503
+
+구현: Python 3.13, FastAPI, psycopg 3 (`app.py`). 단위 테스트는 `python -m pytest backend/api/tests` (DB 불필요, CI `python-tests`).
 
 ## P0 (11/19) 주의할 것
 
