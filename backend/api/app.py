@@ -1,5 +1,6 @@
-"""웹 API (명세 8장, docs/contracts/openapi.yaml). M1: health, version, installations.
+"""웹 API (명세 8장, docs/contracts/openapi.yaml).
 
+M1: health, version, installations. P0 일부: GitHub 로그인, /api/me, 로그아웃, 관리자 현황/저장소 통계.
 설정은 환경변수로만 받는다 (docs/contracts/runtime.md). AWS 자격증명과 App 키는 쓰지 않는다.
 """
 
@@ -7,17 +8,22 @@ import hmac
 import json
 import logging
 import os
+import secrets
 import sys
 import time
 
 import psycopg
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from psycopg.rows import dict_row
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from . import auth
+
 INSTALLATION_STATUSES = ("ACTIVE", "SUSPENDED", "REMOVED")
+REPO_STATUSES = ("LINKED", "UNLINKED")
+STATS_ROLES = ("ADMIN", "PROFESSOR")
 
 
 class JsonFormatter(logging.Formatter):
@@ -33,6 +39,10 @@ _handler.setFormatter(JsonFormatter())
 log.addHandler(_handler)
 log.setLevel(logging.INFO)
 log.propagate = False
+
+
+class DbNotReady(Exception):
+    pass
 
 
 def db_params():
@@ -51,6 +61,18 @@ def connect():
                            options="-c statement_timeout=10000")
 
 
+def query(sql, params=None, one=False):
+    try:
+        with connect() as conn:
+            cur = conn.execute(sql, params)
+            return cur.fetchone() if one else cur.fetchall()
+    except psycopg.errors.UndefinedTable as exc:
+        raise DbNotReady("db_not_ready") from exc
+    except psycopg.OperationalError as exc:
+        log.warning("db unavailable", extra={"fields": {"error": type(exc).__name__}})
+        raise DbNotReady("db_unavailable") from exc
+
+
 def error(status, code, message=""):
     body = {"error": code}
     if message:
@@ -58,21 +80,60 @@ def error(status, code, message=""):
     return JSONResponse(body, status_code=status)
 
 
-def admin_token_error(request):
-    """M1 임시 관리자 토큰 (openapi adminToken). 토큰이 없으면 401, 틀리면 403."""
-    expected = os.environ.get("ADMIN_TOKEN", "")
-    header = request.headers.get("authorization", "")
-    scheme, _, token = header.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
-        return error(401, "unauthorized", "관리자 토큰이 필요합니다.")
-    if not expected or not hmac.compare_digest(token.strip().encode(), expected.encode()):
-        return error(403, "forbidden", "관리자 토큰이 올바르지 않습니다.")
-    return None
-
-
 def iso(value):
     return value.isoformat() if value is not None else None
 
+
+def isoformat_row(row):
+    return {k: (iso(v) if hasattr(v, "isoformat") else v) for k, v in row.items()}
+
+
+# ---------------------------------------------------------------------------- 인증
+
+def bearer_status(request):
+    """M1 임시 관리자 토큰 (openapi adminToken). None: 헤더 없음, True: 맞음, False: 틀림."""
+    header = request.headers.get("authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return None
+    expected = os.environ.get("ADMIN_TOKEN", "")
+    return bool(expected) and hmac.compare_digest(token.strip().encode(), expected.encode())
+
+
+def current_session(request):
+    return auth.unsign("session", request.cookies.get(auth.SESSION_COOKIE, ""))
+
+
+def current_user(request):
+    session = current_session(request)
+    if not session:
+        return None, None
+    user = query("SELECT id, github_id, login, role, consented_at FROM users WHERE id = %s",
+                 (session["uid"],), one=True)
+    return (user, session) if user else (None, None)
+
+
+def require_stats_reader(request):
+    """관리자 화면: ADMIN/PROFESSOR 세션 또는 M1 관리자 토큰. 통과하면 None, 아니면 오류 응답."""
+    token = bearer_status(request)
+    if token is True:
+        return None
+    if token is False:
+        return error(403, "forbidden", "관리자 토큰이 올바르지 않습니다.")
+    user, _ = current_user(request)
+    if user is None:
+        return error(401, "unauthorized", "로그인이 필요합니다.")
+    if user["role"] not in STATS_ROLES:
+        return error(403, "forbidden", "관리자만 볼 수 있습니다.")
+    return None
+
+
+def set_cookie(response, name, value, max_age, path="/"):
+    response.set_cookie(name, value, max_age=max_age, path=path, httponly=True,
+                        secure=auth.secure_cookies(), samesite="lax")
+
+
+# ---------------------------------------------------------------------------- 앱
 
 app = FastAPI(title="student-github-dashboard api", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -81,7 +142,7 @@ app = FastAPI(title="student-github-dashboard api", docs_url=None, redoc_url=Non
 async def access_log(request: Request, call_next):
     started = time.monotonic()
     response = await call_next(request)
-    # 쿼리스트링과 헤더(토큰)는 남기지 않는다.
+    # 쿼리스트링(code, state)과 헤더(토큰, 쿠키)는 남기지 않는다.
     log.info("request", extra={"fields": {
         "method": request.method, "path": request.url.path, "status": response.status_code,
         "ms": round((time.monotonic() - started) * 1000)}})
@@ -99,6 +160,13 @@ async def validation_error(request, exc):
     return error(400, "invalid_request")
 
 
+@app.exception_handler(DbNotReady)
+async def db_not_ready(request, exc):
+    if str(exc) == "db_not_ready":
+        return error(503, "db_not_ready", "DB 테이블이 아직 없습니다 (worker 마이그레이션 전).")
+    return error(503, "db_unavailable", "DB에 연결할 수 없습니다.")
+
+
 @app.get("/api/health")
 def health():
     # DB가 끊겨도 프로세스가 살아 있으면 200 (runtime.md)
@@ -110,35 +178,194 @@ def version():
     return {"version": os.environ.get("APP_VERSION", "unknown")}
 
 
+# ---------------------------------------------------------------------------- 로그인
+
+@app.get("/auth/github/login")
+def github_login(next: str | None = Query(default=None)):
+    client = auth.github_client()
+    if client is None or auth.session_secret() is None:
+        return error(503, "github_disabled", "GitHub 로그인이 아직 설정되지 않았습니다.")
+    state = secrets.token_urlsafe(24)
+    response = RedirectResponse(auth.authorize_url(client[0], state), status_code=302)
+    set_cookie(response, auth.STATE_COOKIE,
+               auth.sign("state", {"s": state, "next": auth.safe_next(next)}, auth.STATE_TTL),
+               auth.STATE_TTL, path="/auth/github")
+    return response
+
+
+@app.get("/auth/github/callback")
+def github_callback(request: Request, code: str | None = None, state: str | None = None,
+                    error_code: str | None = Query(default=None, alias="error")):
+    saved = auth.unsign("state", request.cookies.get(auth.STATE_COOKIE, ""))
+    if error_code:  # 사용자가 승인을 취소함
+        response = RedirectResponse("/?login=cancelled", status_code=302)
+    elif not code or not state or not saved or not hmac.compare_digest(state, saved["s"]):
+        return error(400, "invalid_state", "로그인 요청이 만료되었거나 올바르지 않습니다. 다시 로그인해 주세요.")
+    elif auth.github_client() is None:
+        return error(503, "github_disabled", "GitHub 로그인이 아직 설정되지 않았습니다.")
+    else:
+        profile = auth.github_user(code)
+        if profile is None:
+            log.warning("github login failed")
+            response = RedirectResponse("/?login=failed", status_code=302)
+        else:
+            user = query("""INSERT INTO users(github_id, login) VALUES (%s, %s)
+                            ON CONFLICT (github_id) DO UPDATE SET login = EXCLUDED.login
+                            RETURNING id, role""", (profile["github_id"], profile["login"]), one=True)
+            log.info("login", extra={"fields": {"user_id": user["id"], "role": user["role"]}})
+            response = RedirectResponse(saved["next"], status_code=302)
+            set_cookie(response, auth.SESSION_COOKIE, auth.new_session(user["id"]), auth.SESSION_TTL)
+    response.delete_cookie(auth.STATE_COOKIE, path="/auth/github")
+    return response
+
+
+@app.post("/auth/logout")
+def logout(request: Request):
+    session = current_session(request)
+    if session and not hmac.compare_digest(request.headers.get("x-csrf-token", ""), auth.csrf_token(session)):
+        return error(403, "csrf", "CSRF 토큰이 올바르지 않습니다.")
+    response = Response(status_code=204)
+    response.delete_cookie(auth.SESSION_COOKIE, path="/")
+    return response
+
+
+@app.get("/api/me")
+def me(request: Request):
+    user, session = current_user(request)
+    if user is None:
+        return error(401, "unauthorized", "로그인이 필요합니다.")
+    teams = query("""SELECT t.id, t.name, t.status, m.role AS my_role
+                     FROM team_members m JOIN teams t ON t.id = m.team_id
+                     WHERE m.user_id = %s ORDER BY t.id""", (user["id"],))
+    return {
+        "user": {"id": user["id"], "github_id": user["github_id"], "login": user["login"], "role": user["role"]},
+        "teams": teams,
+        "csrf_token": auth.csrf_token(session),
+        # 동의 대상은 활동이 수집되는 참여자(STUDENT). 동의 저장 API(P0) 전까지 운영자는 막지 않는다.
+        "consent_required": user["role"] == "STUDENT" and user["consented_at"] is None,
+    }
+
+
+# ---------------------------------------------------------------------------- 설치 (M1)
+
 @app.get("/api/installations")
 def installations(request: Request, status: str | None = Query(default=None)):
-    denied = admin_token_error(request)
+    denied = require_stats_reader(request)
     if denied:
         return denied
     if status is not None and status not in INSTALLATION_STATUSES:
         return error(400, "invalid_status")
-    try:
-        with connect() as conn:
-            rows = conn.execute(
-                """SELECT installation_id, account_login, account_type, repo_selection, status,
-                          installed_at, removed_at
-                   FROM installations
-                   WHERE %(status)s::text IS NULL OR status = %(status)s
-                   ORDER BY installation_id""", {"status": status}).fetchall()
-            repos = conn.execute(
-                """SELECT repo_id, installation_id, full_name, is_private, status, project_id, last_synced_at
-                   FROM repos WHERE installation_id = ANY(%s) ORDER BY repo_id""",
-                ([r["installation_id"] for r in rows],)).fetchall()
-    except psycopg.errors.UndefinedTable:
-        return error(503, "db_not_ready", "DB 테이블이 아직 없습니다 (worker 마이그레이션 전).")
-    except psycopg.OperationalError as exc:
-        log.warning("db unavailable", extra={"fields": {"error": type(exc).__name__}})
-        return error(503, "db_unavailable", "DB에 연결할 수 없습니다.")
-
+    rows = query("""SELECT installation_id, account_login, account_type, repo_selection, status,
+                           installed_at, removed_at
+                    FROM installations
+                    WHERE %(status)s::text IS NULL OR status = %(status)s
+                    ORDER BY installation_id""", {"status": status})
+    repos = query("""SELECT repo_id, installation_id, full_name, is_private, status, project_id, last_synced_at
+                     FROM repos WHERE installation_id = ANY(%s) ORDER BY repo_id""",
+                  ([r["installation_id"] for r in rows],))
     by_installation = {}
     for repo in repos:
-        by_installation.setdefault(repo["installation_id"], []).append({
-            **repo, "last_synced_at": iso(repo["last_synced_at"])})
-    items = [{**row, "installed_at": iso(row["installed_at"]), "removed_at": iso(row["removed_at"]),
-              "repos": by_installation.get(row["installation_id"], [])} for row in rows]
-    return {"items": items}
+        by_installation.setdefault(repo["installation_id"], []).append(isoformat_row(repo))
+    return {"items": [{**isoformat_row(row), "repos": by_installation.get(row["installation_id"], [])}
+                      for row in rows]}
+
+
+# ---------------------------------------------------------------------------- 관리자 통계
+
+REPO_STATS_SQL = """
+SELECT r.repo_id, r.full_name, r.is_private, r.status, r.installation_id, r.project_id,
+       i.account_login, i.account_type, i.status AS installation_status, i.installed_at,
+       t.id AS team_id, t.name AS team_name,
+       count(*) FILTER (WHERE a.kind = 'COMMIT') AS commits,
+       count(*) FILTER (WHERE a.kind = 'COMMIT' AND a.occurred_at >= now() - interval '7 days') AS commits_7d,
+       count(*) FILTER (WHERE a.kind = 'PR') AS prs,
+       count(*) FILTER (WHERE a.kind = 'PR' AND a.state = 'open') AS prs_open,
+       count(*) FILTER (WHERE a.kind = 'PR' AND a.state = 'merged') AS prs_merged,
+       count(*) FILTER (WHERE a.kind = 'ISSUE') AS issues,
+       count(*) FILTER (WHERE a.kind = 'ISSUE' AND a.state = 'open') AS issues_open,
+       count(DISTINCT coalesce(a.actor_login, a.actor_github_id::text)) AS contributors,
+       max(a.occurred_at) AS last_activity_at
+FROM repos r
+JOIN installations i ON i.installation_id = r.installation_id
+LEFT JOIN teams t ON t.id = i.team_id
+LEFT JOIN activities a ON a.repo_id = r.repo_id
+WHERE (%(status)s::text IS NULL OR r.status = %(status)s)
+  AND (%(repo_id)s::bigint IS NULL OR r.repo_id = %(repo_id)s)
+  AND (%(team_id)s::bigint IS NULL OR i.team_id = %(team_id)s)
+GROUP BY r.repo_id, i.installation_id, t.id
+ORDER BY max(a.occurred_at) DESC NULLS LAST, r.full_name
+"""
+
+
+def repo_stats(status=None, repo_id=None, team_id=None):
+    rows = query(REPO_STATS_SQL, {"status": status, "repo_id": repo_id, "team_id": team_id})
+    return [{**isoformat_row(row), "program_name": None} for row in rows]
+
+
+@app.get("/api/admin/overview")
+def admin_overview(request: Request):
+    denied = require_stats_reader(request)
+    if denied:
+        return denied
+    totals = query("""
+        SELECT (SELECT count(*) FROM installations WHERE status = 'ACTIVE') AS installations,
+               (SELECT count(*) FROM repos WHERE status = 'LINKED') AS repos,
+               count(*) FILTER (WHERE kind = 'COMMIT') AS commits,
+               count(*) FILTER (WHERE kind = 'PR') AS prs,
+               count(*) FILTER (WHERE kind = 'PR' AND state = 'merged') AS prs_merged,
+               count(*) FILTER (WHERE kind = 'ISSUE') AS issues,
+               count(*) FILTER (WHERE kind = 'ISSUE' AND state = 'closed') AS issues_closed,
+               count(DISTINCT coalesce(actor_login, actor_github_id::text)) AS contributors,
+               max(occurred_at) AS last_activity_at
+        FROM activities""", one=True)
+    weekly = query("""
+        SELECT date_trunc('week', occurred_at AT TIME ZONE 'Asia/Seoul')::date AS week_start,
+               count(*) FILTER (WHERE kind = 'COMMIT') AS commits,
+               count(*) FILTER (WHERE kind = 'PR') AS prs,
+               count(*) FILTER (WHERE kind = 'ISSUE') AS issues,
+               count(DISTINCT repo_id) AS active_repos
+        FROM activities WHERE occurred_at >= now() - interval '12 weeks'
+        GROUP BY 1 ORDER BY 1""")
+    return {"totals": isoformat_row(totals), "weekly": [isoformat_row(w) for w in weekly]}
+
+
+@app.get("/api/admin/repos")
+def admin_repos(request: Request, status: str | None = Query(default=None),
+                team_id: int | None = Query(default=None), program_id: str | None = Query(default=None)):
+    # program_id: 사업·프로그램(제안 단계, 계약 미확정)은 아직 저장하지 않으므로 무시한다.
+    denied = require_stats_reader(request)
+    if denied:
+        return denied
+    if status is not None and status not in REPO_STATUSES:
+        return error(400, "invalid_status")
+    return {"items": repo_stats(status=status, team_id=team_id)}
+
+
+@app.get("/api/admin/repos/{repo_id}")
+def admin_repo(request: Request, repo_id: int):
+    denied = require_stats_reader(request)
+    if denied:
+        return denied
+    rows = repo_stats(repo_id=repo_id)
+    if not rows:
+        return error(404, "not_found")
+    weekly = query("""
+        SELECT date_trunc('week', occurred_at AT TIME ZONE 'Asia/Seoul')::date AS week_start,
+               count(*) FILTER (WHERE kind = 'COMMIT') AS commits,
+               count(*) FILTER (WHERE kind = 'PR') AS prs,
+               count(*) FILTER (WHERE kind = 'ISSUE') AS issues
+        FROM activities WHERE repo_id = %s AND occurred_at >= now() - interval '12 weeks'
+        GROUP BY 1 ORDER BY 1""", (repo_id,))
+    by_actor = query("""
+        SELECT coalesce(actor_login, '(GitHub 계정 미연결)') AS login,
+               count(*) FILTER (WHERE kind = 'COMMIT') AS commits,
+               count(*) FILTER (WHERE kind = 'PR') AS prs,
+               count(*) FILTER (WHERE kind = 'ISSUE') AS issues,
+               max(occurred_at) AS last_activity_at
+        FROM activities WHERE repo_id = %s
+        GROUP BY 1 ORDER BY count(*) DESC, 1""", (repo_id,))
+    recent = query("""
+        SELECT kind, ref, actor_login, title, state, occurred_at, url
+        FROM activities WHERE repo_id = %s ORDER BY occurred_at DESC, id DESC LIMIT 30""", (repo_id,))
+    return {**rows[0], "weekly": [isoformat_row(w) for w in weekly],
+            "by_actor": [isoformat_row(a) for a in by_actor], "recent": [isoformat_row(a) for a in recent]}

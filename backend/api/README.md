@@ -32,6 +32,22 @@ IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080
 
 구현: Python 3.13, FastAPI, psycopg 3 (`app.py`). 단위 테스트는 `python -m pytest backend/api/tests` (DB 불필요, CI `python-tests`).
 
+## 11/4 구현 (관리자 통계, P0 일부)
+
+| 경로 | 내용 |
+| --- | --- |
+| `GET /auth/github/login?next=` | GitHub 로그인 시작 (state는 서명 쿠키, 10분) |
+| `GET /auth/github/callback` | 사용자 확인 → `users` upsert → `session` 쿠키(서명, 8시간). GitHub 사용자 토큰은 저장하지 않는다 |
+| `POST /auth/logout` | `X-CSRF-Token` 필요 |
+| `GET /api/me` | `user`, `teams`, `csrf_token`, `consent_required`(STUDENT만) |
+| `GET /api/admin/overview` | 전체 합계, 최근 12주 주간 활동 (ADMIN/PROFESSOR) |
+| `GET /api/admin/repos?status=` | 등록된 모든 저장소와 저장소별 Commit/PR/Issue/참여자/최근 활동 (**계약 미반영, 3인 승인 필요**) |
+| `GET /api/admin/repos/{repo_id}` | 저장소 하나의 주간 활동, 참여자별, 최근 30건 (**계약 미반영**) |
+
+- 관리자 지정: `./sgd admin add <github-login> [--target aws]` (로그인 전에 지정해도 된다). 목록 `sgd admin list`, 해제 `sgd admin remove`
+- 관리자 API는 M1 관리자 토큰(`Authorization: Bearer`)으로도 조회할 수 있다 (점검용)
+- 로그인에는 `GITHUB_CLIENT_SECRET`(SSM `github-client-secret`)이 있어야 한다. 없으면 `/auth/github/login`이 503
+
 ## P0 (11/19) 주의할 것
 
 - OAuth callback: `{PUBLIC_BASE_URL}/auth/github/callback`. 로컬은 `http://localhost:8000/auth/github/callback` → 개발용 GitHub App에 등록 ([docs/runbook/github-app.md](../../docs/runbook/github-app.md))

@@ -1,5 +1,6 @@
 """api 단위 테스트 (DB 없이). 실제 DB 흐름은 tests/e2e/test_api_contract.py."""
 
+import urllib.parse
 from datetime import datetime, timezone
 
 import psycopg
@@ -7,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.api import app as api
+from backend.api import auth
 
 T = datetime(2026, 11, 4, 9, 0, tzinfo=timezone.utc)
 
@@ -28,14 +30,19 @@ class FakeConn:
             raise self.fail
         self.params.append(params)
         rows = self.results.pop(0)
-        return type("Cursor", (), {"fetchall": lambda _self: rows})()
+        return type("Cursor", (), {"fetchall": lambda _self: rows,
+                                   "fetchone": lambda _self: rows[0] if rows else None})()
 
 
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "test-admin-token")
     monkeypatch.setenv("APP_VERSION", "v9.9.9")
-    return TestClient(api.app)
+    monkeypatch.setenv("SESSION_SECRET", "test-session-secret-0123456789")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "http://localhost:8000")
+    monkeypatch.delenv("GITHUB_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GITHUB_CLIENT_SECRET", raising=False)
+    return TestClient(api.app, follow_redirects=False)
 
 
 def use_db(monkeypatch, conn):
@@ -111,3 +118,95 @@ def test_installations_db_errors_are_503(client, monkeypatch, fail, code):
 def test_unknown_path_uses_error_shape(client):
     response = client.get("/api/nope")
     assert response.status_code == 404 and response.json() == {"error": "not_found"}
+
+
+# ---------------------------------------------------------------------------- 로그인/세션
+
+def user_row(role="ADMIN", uid=1):
+    return {"id": uid, "github_id": 20000001, "login": "example-admin", "role": role, "consented_at": None}
+
+
+def login_as(client, monkeypatch, role="ADMIN"):
+    client.cookies.set(auth.SESSION_COOKIE, auth.new_session(1))
+    return use_db(monkeypatch, FakeConn([user_row(role)], []))
+
+
+def test_login_disabled_without_github_client(client):
+    assert client.get("/auth/github/login").json()["error"] == "github_disabled"
+
+
+def test_login_redirects_to_github_and_callback_sets_session(client, monkeypatch):
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-client-secret")
+    response = client.get("/auth/github/login?next=/admin")
+    assert response.status_code == 302
+    location = urllib.parse.urlparse(response.headers["location"])
+    params = urllib.parse.parse_qs(location.query)
+    assert location.netloc == "github.com" and params["client_id"] == ["Iv-test"]
+    assert params["redirect_uri"] == ["http://localhost:8000/auth/github/callback"]
+
+    assert client.get("/auth/github/callback?code=c&state=wrong").status_code == 400
+    monkeypatch.setattr(auth, "github_user", lambda code: {"github_id": 20000001, "login": "example-admin"})
+    conn = use_db(monkeypatch, FakeConn([{"id": 1, "role": "ADMIN"}], []))
+    response = client.get(f"/auth/github/callback?code=c&state={params['state'][0]}")
+    assert response.status_code == 302 and response.headers["location"] == "/admin"
+    assert conn.params == [(20000001, "example-admin")]
+    session = auth.unsign("session", client.cookies.get(auth.SESSION_COOKIE))
+    assert session["uid"] == 1
+
+
+def test_login_rejects_offsite_next(client, monkeypatch):
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-client-secret")
+    client.get("/auth/github/login?next=//evil.example")
+    state = auth.unsign("state", client.cookies.get(auth.STATE_COOKIE))
+    assert state["next"] == "/"
+
+
+def test_tampered_or_expired_session_is_rejected(client, monkeypatch):
+    use_db(monkeypatch, FakeConn([], [], fail=AssertionError("서명이 틀린 세션으로 DB 조회 금지")))
+    value = auth.new_session(1)
+    client.cookies.set(auth.SESSION_COOKIE, value[:-2] + "xx")
+    assert client.get("/api/me").status_code == 401
+    client.cookies.set(auth.SESSION_COOKIE, auth.sign("session", {"uid": 1, "n": "x"}, -10))
+    assert client.get("/api/me").status_code == 401
+    client.cookies.set(auth.SESSION_COOKIE, auth.sign("state", {"uid": 1, "n": "x"}, 60))
+    assert client.get("/api/me").status_code == 401
+
+
+def test_me_and_logout_with_csrf(client, monkeypatch):
+    login_as(client, monkeypatch, "STUDENT")
+    body = client.get("/api/me").json()
+    assert body["user"] == {"id": 1, "github_id": 20000001, "login": "example-admin", "role": "STUDENT"}
+    assert body["teams"] == [] and body["consent_required"] is True and body["csrf_token"]
+    assert client.post("/auth/logout", headers={"X-CSRF-Token": "wrong"}).status_code == 403
+    response = client.post("/auth/logout", headers={"X-CSRF-Token": body["csrf_token"]})
+    assert response.status_code == 204 and auth.SESSION_COOKIE in response.headers["set-cookie"]
+
+
+@pytest.mark.parametrize("role, status", [("STUDENT", 403), ("PROFESSOR", 200), ("ADMIN", 200)])
+def test_admin_repos_requires_admin_or_professor(client, monkeypatch, role, status):
+    conn = login_as(client, monkeypatch, role)
+    conn.results[1] = [{"repo_id": 70, "full_name": "team-a/app", "last_activity_at": T, "commits": 3}]
+    response = client.get("/api/admin/repos")
+    assert response.status_code == status
+    if status == 200:
+        item = response.json()["items"][0]
+        assert item["last_activity_at"] == "2026-11-04T09:00:00+00:00" and item["program_name"] is None
+
+
+def test_admin_endpoints_need_login(client):
+    for path in ("/api/admin/overview", "/api/admin/repos", "/api/admin/repos/1"):
+        assert client.get(path).status_code == 401
+
+
+def test_admin_overview_with_admin_token(client, monkeypatch):
+    use_db(monkeypatch, FakeConn([{"commits": 2, "prs": 1, "issues": 1, "last_activity_at": T}],
+                                 [{"week_start": T.date(), "commits": 2, "prs": 1, "issues": 1}]))
+    body = client.get("/api/admin/overview", headers=ADMIN).json()
+    assert body["totals"]["commits"] == 2 and body["weekly"][0]["week_start"] == "2026-11-04"
+
+
+def test_admin_repo_detail_not_found(client, monkeypatch):
+    use_db(monkeypatch, FakeConn([], []))
+    assert client.get("/api/admin/repos/999", headers=ADMIN).status_code == 404

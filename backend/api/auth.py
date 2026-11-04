@@ -1,0 +1,129 @@
+"""GitHub 로그인과 세션 (명세 4장, 8장).
+
+세션은 SESSION_SECRET으로 서명한 쿠키(`session`, 8시간)다. GitHub 사용자 토큰은 로그인 때 사용자 확인에만 쓰고
+저장하지 않는다. 권한(role)은 매 요청마다 DB의 users에서 읽는다.
+"""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SESSION_COOKIE = "session"
+STATE_COOKIE = "oauth_state"
+SESSION_TTL = 8 * 3600
+STATE_TTL = 600
+GITHUB_TIMEOUT = 10
+
+
+def _b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _unb64(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def session_secret():
+    value = os.environ.get("SESSION_SECRET", "")
+    return value.encode() if len(value) >= 16 else None
+
+
+def github_client():
+    client_id = os.environ.get("GITHUB_CLIENT_ID", "")
+    client_secret = os.environ.get("GITHUB_CLIENT_SECRET", "")
+    return (client_id, client_secret) if client_id and client_secret else None
+
+
+def public_base_url():
+    return os.environ.get("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
+
+
+def secure_cookies():
+    return public_base_url().startswith("https://")
+
+
+def sign(purpose, data, ttl, now=None):
+    key = session_secret()
+    if key is None:
+        raise RuntimeError("SESSION_SECRET not set")
+    body = _b64(json.dumps({**data, "p": purpose, "exp": int((now or time.time()) + ttl)},
+                           separators=(",", ":")).encode())
+    mac = _b64(hmac.new(key, body.encode(), hashlib.sha256).digest())
+    return f"{body}.{mac}"
+
+
+def unsign(purpose, value, now=None):
+    key = session_secret()
+    if key is None or not value or value.count(".") != 1:
+        return None
+    body, mac = value.split(".")
+    expected = _b64(hmac.new(key, body.encode(), hashlib.sha256).digest())
+    if not hmac.compare_digest(mac, expected):
+        return None
+    try:
+        data = json.loads(_unb64(body))
+    except ValueError:
+        return None
+    if data.get("p") != purpose or not isinstance(data.get("exp"), int) or data["exp"] < (now or time.time()):
+        return None
+    return data
+
+
+def new_session(user_id):
+    return sign("session", {"uid": user_id, "n": secrets.token_urlsafe(16)}, SESSION_TTL)
+
+
+def csrf_token(session):
+    key = session_secret()
+    return _b64(hmac.new(key, f"csrf:{session['n']}".encode(), hashlib.sha256).digest())
+
+
+def safe_next(value):
+    """로그인 후 돌아갈 경로. 같은 사이트 상대경로만 허용 (openapi /auth/github/login)."""
+    if isinstance(value, str) and value.startswith("/") and not value.startswith("//") and "\\" not in value:
+        return value
+    return "/"
+
+
+def authorize_url(client_id, state):
+    query = urllib.parse.urlencode({
+        "client_id": client_id,
+        "redirect_uri": f"{public_base_url()}/auth/github/callback",
+        "state": state,
+        "allow_signup": "false",
+    })
+    return f"https://github.com/login/oauth/authorize?{query}"
+
+
+def _request(url, data=None, headers=None):
+    request = urllib.request.Request(url, data=data, headers={
+        "Accept": "application/json", "User-Agent": "student-github-dashboard", **(headers or {})})
+    with urllib.request.urlopen(request, timeout=GITHUB_TIMEOUT) as response:
+        return json.loads(response.read())
+
+
+def github_user(code):
+    """code → 사용자 토큰 → GET /user. 토큰은 여기서만 쓰고 버린다. 실패하면 None."""
+    client_id, client_secret = github_client()
+    try:
+        token = _request("https://github.com/login/oauth/access_token", urllib.parse.urlencode({
+            "client_id": client_id, "client_secret": client_secret, "code": code,
+            "redirect_uri": f"{public_base_url()}/auth/github/callback",
+        }).encode()).get("access_token")
+        if not token:
+            return None
+        user = _request("https://api.github.com/user", headers={
+            "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28"})
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        return None
+    if type(user.get("id")) is not int or not isinstance(user.get("login"), str):
+        return None
+    return {"github_id": user["id"], "login": user["login"]}
