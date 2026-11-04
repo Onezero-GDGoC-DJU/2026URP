@@ -12,11 +12,14 @@ import secrets
 import sys
 import time
 
+from typing import Annotated
+
 import psycopg
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from psycopg.rows import dict_row
+from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import auth
@@ -24,6 +27,9 @@ from . import auth
 INSTALLATION_STATUSES = ("ACTIVE", "SUSPENDED", "REMOVED")
 REPO_STATUSES = ("LINKED", "UNLINKED")
 STATS_ROLES = ("ADMIN", "PROFESSOR")
+MAX_ID = 2**63 - 1  # bigint. 더 큰 값은 DB에 보내지 않고 400 (invalid_request)
+Id = Annotated[int, Field(ge=1, le=MAX_ID)]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
 class JsonFormatter(logging.Formatter):
@@ -126,6 +132,24 @@ def require_stats_reader(request):
     if user["role"] not in STATS_ROLES:
         return error(403, "forbidden", "관리자만 볼 수 있습니다.")
     return None
+
+
+def require_admin_writer(request):
+    """관리 화면 쓰기: ADMIN 세션 + CSRF 헤더 (관리자 토큰으로는 쓰지 않는다). (user, 오류 응답 또는 None)."""
+    user, session = current_user(request)
+    if user is None:
+        return None, error(401, "unauthorized", "로그인이 필요합니다.")
+    if user["role"] != "ADMIN":
+        return None, error(403, "forbidden", "관리자만 할 수 있습니다.")
+    if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), auth.csrf_token(session)):
+        return None, error(403, "csrf", "CSRF 토큰이 올바르지 않습니다.")
+    return user, None
+
+
+def audit(user, action, target):
+    """관리 화면에서 바꾼 것을 남긴다 (audit_logs, 감사 기록 화면)."""
+    query("INSERT INTO audit_logs (actor_user_id, action, target) VALUES (%s, %s, %s) RETURNING id",
+          (user["id"], action, target), one=True)
 
 
 def set_cookie(response, name, value, max_age, path="/"):
@@ -286,6 +310,8 @@ REPO_STATS_SQL = """
 SELECT r.repo_id, r.full_name, r.is_private, r.status, r.installation_id, r.project_id,
        i.account_login, i.account_type, i.status AS installation_status, i.installed_at,
        t.id AS team_id, t.name AS team_name,
+       r.program_id, CASE WHEN p.id IS NOT NULL THEN p.year || ' · ' || p.business || ' / ' || p.name END
+           AS program_name,
        count(*) FILTER (WHERE a.kind = 'COMMIT') AS commits,
        count(*) FILTER (WHERE a.kind = 'COMMIT' AND a.occurred_at >= now() - interval '7 days') AS commits_7d,
        count(*) FILTER (WHERE a.kind = 'PR') AS prs,
@@ -298,18 +324,21 @@ SELECT r.repo_id, r.full_name, r.is_private, r.status, r.installation_id, r.proj
 FROM repos r
 JOIN installations i ON i.installation_id = r.installation_id
 LEFT JOIN teams t ON t.id = i.team_id
+LEFT JOIN programs p ON p.id = r.program_id
 LEFT JOIN activities a ON a.repo_id = r.repo_id
 WHERE (%(status)s::text IS NULL OR r.status = %(status)s)
   AND (%(repo_id)s::bigint IS NULL OR r.repo_id = %(repo_id)s)
   AND (%(team_id)s::bigint IS NULL OR i.team_id = %(team_id)s)
-GROUP BY r.repo_id, i.installation_id, t.id
+  AND (%(program_id)s::bigint IS NULL OR r.program_id = %(program_id)s)
+GROUP BY r.repo_id, i.installation_id, t.id, p.id
 ORDER BY max(a.occurred_at) DESC NULLS LAST, r.full_name
 """
 
 
-def repo_stats(status=None, repo_id=None, team_id=None):
-    rows = query(REPO_STATS_SQL, {"status": status, "repo_id": repo_id, "team_id": team_id})
-    return [{**isoformat_row(row), "program_name": None} for row in rows]
+def repo_stats(status=None, repo_id=None, team_id=None, program_id=None):
+    rows = query(REPO_STATS_SQL, {"status": status, "repo_id": repo_id, "team_id": team_id,
+                                  "program_id": program_id})
+    return [isoformat_row(row) for row in rows]
 
 
 @app.get("/api/admin/overview")
@@ -341,18 +370,135 @@ def admin_overview(request: Request):
 
 @app.get("/api/admin/repos")
 def admin_repos(request: Request, status: str | None = Query(default=None),
-                team_id: int | None = Query(default=None), program_id: str | None = Query(default=None)):
-    # program_id: 사업·프로그램(제안 단계, 계약 미확정)은 아직 저장하지 않으므로 무시한다.
+                team_id: int | None = Query(default=None, ge=1, le=MAX_ID),
+                program_id: int | None = Query(default=None, ge=1, le=MAX_ID)):
     denied = require_stats_reader(request)
     if denied:
         return denied
     if status is not None and status not in REPO_STATUSES:
         return error(400, "invalid_status")
-    return {"items": repo_stats(status=status, team_id=team_id)}
+    return {"items": repo_stats(status=status, team_id=team_id, program_id=program_id)}
+
+
+class RepoPatch(BaseModel):
+    program_id: Id | None
+
+
+@app.patch("/api/admin/repos/{repo_id}")
+def update_repo(request: Request, body: RepoPatch, repo_id: int = Path(ge=1, le=MAX_ID)):
+    """저장소를 사업·프로그램에 지정한다 (program_id: null이면 해제). ADMIN만."""
+    user, denied = require_admin_writer(request)
+    if denied:
+        return denied
+    try:
+        row = query("UPDATE repos SET program_id = %s WHERE repo_id = %s RETURNING repo_id, program_id",
+                    (body.program_id, repo_id), one=True)
+    except psycopg.errors.ForeignKeyViolation:
+        return error(400, "unknown_program", "없는 프로그램입니다.")
+    if row is None:
+        return error(404, "not_found")
+    audit(user, "REPO_PROGRAM_SET", f"repo:{repo_id} program:{body.program_id or '-'}")
+    return row
+
+
+# ---------------------------------------------------------------------------- 사업·프로그램
+
+PROGRAM_SQL = """
+SELECT p.id, p.year, p.business, p.name, p.is_open, p.created_at,
+       (SELECT count(*) FROM repos r WHERE r.program_id = p.id) AS repos
+FROM programs p"""
+
+
+class ProgramIn(BaseModel):
+    year: int = Field(ge=2000, le=2100)
+    business: Text
+    name: Text
+    is_open: bool = True
+
+
+class ProgramPatch(BaseModel):
+    year: int | None = Field(default=None, ge=2000, le=2100)
+    business: Text | None = None
+    name: Text | None = None
+    is_open: bool | None = None
+
+
+def program_item(program_id):
+    return isoformat_row(query(PROGRAM_SQL + " WHERE p.id = %s", (program_id,), one=True))
+
+
+@app.get("/api/admin/programs")
+def admin_programs(request: Request):
+    """프로그램 목록 (통계 필터에도 쓰므로 ADMIN/PROFESSOR)."""
+    denied = require_stats_reader(request)
+    if denied:
+        return denied
+    rows = query(PROGRAM_SQL + " ORDER BY p.year DESC, p.business, p.name")
+    return {"items": [isoformat_row(row) for row in rows]}
+
+
+@app.post("/api/admin/programs", status_code=201)
+def create_program(request: Request, body: ProgramIn):
+    user, denied = require_admin_writer(request)
+    if denied:
+        return denied
+    try:
+        row = query("""INSERT INTO programs (year, business, name, is_open) VALUES (%s, %s, %s, %s)
+                       RETURNING id""", (body.year, body.business, body.name, body.is_open), one=True)
+    except psycopg.errors.UniqueViolation:
+        return error(409, "duplicate", "같은 연도·사업명·프로그램명이 이미 있습니다.")
+    audit(user, "PROGRAM_CREATE", f"program:{row['id']}")
+    return JSONResponse({"item": program_item(row["id"])}, status_code=201)
+
+
+@app.patch("/api/admin/programs/{program_id}")
+def update_program(request: Request, body: ProgramPatch, program_id: int = Path(ge=1, le=MAX_ID)):
+    user, denied = require_admin_writer(request)
+    if denied:
+        return denied
+    fields = body.model_dump(exclude_none=True)
+    if not fields:
+        return error(400, "invalid_request")
+    # 열 이름은 ProgramPatch의 고정된 필드에서만 온다 (사용자 입력이 SQL 이름이 되지 않음)
+    sets = ", ".join(f"{name} = %({name})s" for name in fields)
+    try:
+        row = query(f"UPDATE programs SET {sets} WHERE id = %(id)s RETURNING id",
+                    {**fields, "id": program_id}, one=True)
+    except psycopg.errors.UniqueViolation:
+        return error(409, "duplicate", "같은 연도·사업명·프로그램명이 이미 있습니다.")
+    if row is None:
+        return error(404, "not_found")
+    audit(user, "PROGRAM_UPDATE", f"program:{program_id}")
+    return {"item": program_item(program_id)}
+
+
+@app.get("/api/programs")
+def programs(request: Request):
+    """모집 중인 프로그램 (로그인한 사용자, 학생 프로젝트 만들기용)."""
+    user, _ = current_user(request)
+    if user is None:
+        return error(401, "unauthorized", "로그인이 필요합니다.")
+    rows = query("""SELECT id, year, business, name, is_open FROM programs WHERE is_open
+                    ORDER BY year DESC, business, name""")
+    return {"items": rows}
+
+
+@app.get("/api/admin/audit")
+def admin_audit(request: Request):
+    """감사 기록 최근 200건 (ADMIN)."""
+    user, _ = current_user(request)
+    if user is None:
+        return error(401, "unauthorized", "로그인이 필요합니다.")
+    if user["role"] != "ADMIN":
+        return error(403, "forbidden", "관리자만 볼 수 있습니다.")
+    rows = query("""SELECT l.id, l.at AS created_at, u.login AS actor_login, l.action, l.target
+                    FROM audit_logs l LEFT JOIN users u ON u.id = l.actor_user_id
+                    ORDER BY l.at DESC, l.id DESC LIMIT 200""")
+    return {"items": [isoformat_row(row) for row in rows]}
 
 
 @app.get("/api/admin/repos/{repo_id}")
-def admin_repo(request: Request, repo_id: int):
+def admin_repo(request: Request, repo_id: int = Path(ge=1, le=MAX_ID)):
     denied = require_stats_reader(request)
     if denied:
         return denied

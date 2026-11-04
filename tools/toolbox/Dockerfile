@@ -7,7 +7,7 @@ COPY --from=terraform /bin/terraform /usr/local/bin/terraform
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=dockercli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
 
-RUN pip install --no-cache-dir boto3 pytest "psycopg[binary]" jsonschema pyyaml openapi-spec-validator
+RUN pip install --no-cache-dir boto3 pytest "psycopg[binary]" jsonschema pyyaml openapi-spec-validator PyJWT cryptography
 
 ENV PYTHONPATH=/repo/tools \
     PYTHONDONTWRITEBYTECODE=1 \

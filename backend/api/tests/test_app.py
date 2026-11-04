@@ -34,6 +34,8 @@ class FakeConn:
             raise self.fail
         self.params.append(params)
         rows = self.results.pop(0)
+        if isinstance(rows, Exception):  # 이 순서의 쿼리에서 DB 오류
+            raise rows
         return type("Cursor", (), {"fetchall": lambda _self: rows,
                                    "fetchone": lambda _self: rows[0] if rows else None})()
 
@@ -191,7 +193,8 @@ def test_me_and_logout_with_csrf(client, monkeypatch):
 @pytest.mark.parametrize("role, status", [("STUDENT", 403), ("PROFESSOR", 200), ("ADMIN", 200)])
 def test_admin_repos_requires_admin_or_professor(client, monkeypatch, role, status):
     conn = login_as(client, monkeypatch, role)
-    conn.results[1] = [{"repo_id": 70, "full_name": "team-a/app", "last_activity_at": T, "commits": 3}]
+    conn.results[1] = [{"repo_id": 70, "full_name": "team-a/app", "last_activity_at": T, "commits": 3,
+                        "program_id": None, "program_name": None}]
     response = client.get("/api/admin/repos")
     assert response.status_code == status
     if status == 200:
@@ -337,3 +340,110 @@ def test_login_disabled_while_client_secret_is_placeholder(client, monkeypatch):
     monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
     monkeypatch.setenv("GITHUB_CLIENT_SECRET", "CHANGE_ME")
     assert client.get("/auth/github/login").json()["error"] == "github_disabled"
+
+
+# ---------------------------------------------------------------------------- 사업·프로그램
+
+PROGRAM = {"id": 3, "year": 2026, "business": "SW중심대학", "name": "오픈소스 프로젝트", "is_open": True,
+           "created_at": T, "repos": 0}
+
+
+def as_admin(client, monkeypatch, results, role="ADMIN"):
+    """세션 + 이후 쿼리 결과들. 결과 목록의 예외는 그 순서의 쿼리에서 발생한다."""
+    conn = login_as(client, monkeypatch, role)
+    conn.results = [[user_row(role)]] + results
+    session = auth.unsign("session", client.cookies.get(auth.SESSION_COOKIE))
+    return conn, {"X-CSRF-Token": auth.csrf_token(session)}
+
+
+def test_program_list_is_for_stats_readers(client, monkeypatch):
+    as_admin(client, monkeypatch, [[PROGRAM]], role="PROFESSOR")
+    item = client.get("/api/admin/programs").json()["items"][0]
+    assert item["name"] == "오픈소스 프로젝트" and item["created_at"] == "2026-11-04T09:00:00+00:00"
+
+
+def test_program_create_needs_admin_and_csrf(client, monkeypatch):
+    body = {"year": 2026, "business": " SW중심대학 ", "name": "오픈소스 프로젝트", "is_open": True}
+    _, csrf = as_admin(client, monkeypatch, [], role="PROFESSOR")
+    assert client.post("/api/admin/programs", json=body, headers=csrf).status_code == 403
+    _, csrf = as_admin(client, monkeypatch, [])
+    response = client.post("/api/admin/programs", json=body)
+    assert response.status_code == 403 and response.json()["error"] == "csrf"
+    as_admin(client, monkeypatch, [])
+    assert client.post("/api/admin/programs", json=body, headers=ADMIN).json()["error"] == "csrf"
+
+    conn, csrf = as_admin(client, monkeypatch, [[{"id": 3}], [{"id": 1}], [PROGRAM]])
+    response = client.post("/api/admin/programs", json=body, headers=csrf)
+    assert response.status_code == 201 and response.json()["item"]["id"] == 3
+    assert conn.params[1] == (2026, "SW중심대학", "오픈소스 프로젝트", True)  # 앞뒤 공백 제거
+    assert conn.params[2] == (1, "PROGRAM_CREATE", "program:3")            # 감사 기록
+
+
+@pytest.mark.parametrize("body", [
+    {"year": 1999, "business": "a", "name": "b"},
+    {"year": 2026, "business": "   ", "name": "b"},
+    {"year": 2026, "business": "a", "name": "x" * 101},
+    {"business": "a", "name": "b"},
+])
+def test_program_create_validates(client, monkeypatch, body):
+    _, csrf = as_admin(client, monkeypatch, [])
+    response = client.post("/api/admin/programs", json=body, headers=csrf)
+    assert response.status_code == 400 and response.json()["error"] == "invalid_request"
+
+
+def test_program_duplicate_and_update(client, monkeypatch):
+    body = {"year": 2026, "business": "SW중심대학", "name": "오픈소스 프로젝트"}
+    _, csrf = as_admin(client, monkeypatch, [psycopg.errors.UniqueViolation()])
+    assert client.post("/api/admin/programs", json=body, headers=csrf).status_code == 409
+
+    conn, csrf = as_admin(client, monkeypatch, [[{"id": 3}], [{"id": 2}], [{**PROGRAM, "is_open": False}]])
+    response = client.patch("/api/admin/programs/3", json={"is_open": False}, headers=csrf)
+    assert response.status_code == 200 and response.json()["item"]["is_open"] is False
+    assert conn.params[1] == {"is_open": False, "id": 3}
+
+    _, csrf = as_admin(client, monkeypatch, [[]])
+    assert client.patch("/api/admin/programs/99", json={"name": "x"}, headers=csrf).status_code == 404
+    _, csrf = as_admin(client, monkeypatch, [])
+    assert client.patch("/api/admin/programs/3", json={}, headers=csrf).status_code == 400
+    assert client.patch(f"/api/admin/programs/{2**63}", json={"name": "x"}, headers=csrf).status_code == 400
+
+
+def test_repo_program_assignment(client, monkeypatch):
+    conn, csrf = as_admin(client, monkeypatch, [[{"repo_id": 70, "program_id": 3}], [{"id": 5}]])
+    response = client.patch("/api/admin/repos/70", json={"program_id": 3}, headers=csrf)
+    assert response.status_code == 200 and response.json() == {"repo_id": 70, "program_id": 3}
+    assert conn.params[1] == (3, 70) and conn.params[2] == (1, "REPO_PROGRAM_SET", "repo:70 program:3")
+
+    conn, csrf = as_admin(client, monkeypatch, [[{"repo_id": 70, "program_id": None}], [{"id": 6}]])
+    assert client.patch("/api/admin/repos/70", json={"program_id": None}, headers=csrf).status_code == 200
+    assert conn.params[1] == (None, 70)
+
+    _, csrf = as_admin(client, monkeypatch, [psycopg.errors.ForeignKeyViolation()])
+    response = client.patch("/api/admin/repos/70", json={"program_id": 404}, headers=csrf)
+    assert response.status_code == 400 and response.json()["error"] == "unknown_program"
+    _, csrf = as_admin(client, monkeypatch, [[]])
+    assert client.patch("/api/admin/repos/71", json={"program_id": 3}, headers=csrf).status_code == 404
+    _, csrf = as_admin(client, monkeypatch, [])
+    assert client.patch("/api/admin/repos/70", json={}, headers=csrf).status_code == 400
+
+
+def test_admin_repos_filters_by_program(client, monkeypatch):
+    conn, _ = as_admin(client, monkeypatch, [[{"repo_id": 70, "full_name": "team-a/app", "program_id": 3,
+                                              "program_name": "2026 · SW중심대학 / 오픈소스 프로젝트"}]])
+    item = client.get("/api/admin/repos?program_id=3").json()["items"][0]
+    assert item["program_name"] == "2026 · SW중심대학 / 오픈소스 프로젝트"
+    assert conn.params[1]["program_id"] == 3
+    assert client.get("/api/admin/repos?program_id=abc").status_code == 400
+
+
+def test_public_program_list_needs_login_and_audit_is_admin_only(client, monkeypatch):
+    use_db(monkeypatch, FakeConn([], []))
+    assert client.get("/api/programs").status_code == 401
+    as_admin(client, monkeypatch, [[{"id": 3, "year": 2026, "business": "a", "name": "b", "is_open": True}]],
+             role="STUDENT")
+    assert client.get("/api/programs").json()["items"][0]["id"] == 3
+    as_admin(client, monkeypatch, [], role="PROFESSOR")
+    assert client.get("/api/admin/audit").status_code == 403
+    as_admin(client, monkeypatch, [[{"id": 1, "created_at": T, "actor_login": "example-admin",
+                                     "action": "PROGRAM_CREATE", "target": "program:3"}]])
+    assert client.get("/api/admin/audit").json()["items"][0]["created_at"] == "2026-11-04T09:00:00+00:00"
