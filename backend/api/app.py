@@ -207,7 +207,9 @@ def github_callback(request: Request, code: str | None = None, state: str | None
         reason = auth.code_name(error_code)
         log.warning("github login error", extra={"fields": {"error": reason}})
         result = "cancelled" if reason == "access_denied" else "failed"
-        response = RedirectResponse(f"/?login={result}", status_code=302)
+        # 로그인을 시작한 화면으로 돌려보낸다 (next는 서명된 쿠키에 safe_next로 넣은 같은 사이트 경로)
+        response = RedirectResponse(auth.with_login_result(saved["next"] if saved else "/", result),
+                                    status_code=302)
     elif not code or not state or not saved or not hmac.compare_digest(state, saved["s"]):
         return error(400, "invalid_state", "로그인 요청이 만료되었거나 올바르지 않습니다. 다시 로그인해 주세요.")
     elif auth.github_client() is None:
@@ -215,7 +217,7 @@ def github_callback(request: Request, code: str | None = None, state: str | None
     else:
         profile = auth.github_user(code)  # 실패 원인(GitHub 오류 코드)은 auth가 로그에 남긴다
         if profile is None:
-            response = RedirectResponse("/?login=failed", status_code=302)
+            response = RedirectResponse(auth.with_login_result(saved["next"], "failed"), status_code=302)
         else:
             user = query("""INSERT INTO users(github_id, login) VALUES (%s, %s)
                             ON CONFLICT (github_id) DO UPDATE SET login = EXCLUDED.login

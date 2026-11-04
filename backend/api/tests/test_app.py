@@ -302,6 +302,37 @@ def test_callback_network_fault_mid_response_is_login_failed(client, monkeypatch
     assert failed == [{"stage": "network", "reason": type(fault).__name__}]
 
 
+def _start_login(client, monkeypatch, next_path):
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-client-secret")
+    location = client.get("/auth/github/login", params={"next": next_path}).headers["location"]
+    return urllib.parse.parse_qs(urllib.parse.urlparse(location).query)
+
+
+def test_login_shows_github_account_picker(client, monkeypatch):
+    """계정 선택 화면을 띄워 브라우저의 GitHub 계정이 아닌 다른 계정으로도 로그인할 수 있게 한다."""
+    assert _start_login(client, monkeypatch, "/")["prompt"] == ["select_account"]
+
+
+def test_login_failure_returns_to_the_page_that_started_it(client, monkeypatch):
+    params = _start_login(client, monkeypatch, "/entry-page")
+    monkeypatch.setattr(auth, "github_user", lambda code: None)
+    response = client.get(f"/auth/github/callback?code=c&state={params['state'][0]}")
+    assert response.status_code == 302 and response.headers["location"] == "/entry-page?login=failed"
+    assert auth.SESSION_COOKIE not in client.cookies
+
+
+def test_login_cancel_returns_to_the_page_that_started_it(client, monkeypatch):
+    params = _start_login(client, monkeypatch, "/entry-page")
+    response = client.get("/auth/github/callback", params={"error": "access_denied", "state": params["state"][0]})
+    assert response.status_code == 302 and response.headers["location"] == "/entry-page?login=cancelled"
+
+
+def test_with_login_result_keeps_existing_query():
+    assert auth.with_login_result("/a", "failed") == "/a?login=failed"
+    assert auth.with_login_result("/a?x=1", "cancelled") == "/a?x=1&login=cancelled"
+
+
 def test_login_disabled_while_client_secret_is_placeholder(client, monkeypatch):
     monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
     monkeypatch.setenv("GITHUB_CLIENT_SECRET", "CHANGE_ME")
