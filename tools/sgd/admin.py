@@ -2,6 +2,7 @@
 
   sgd admin add <github-login> [--professor]   ADMIN(또는 PROFESSOR)으로 지정
   sgd admin remove <github-login>              학생(학번 있음) 또는 일반으로 되돌림 (GitHub 계정만)
+  sgd admin delete <github-login> [--yes]      GitHub 계정의 가입 정보 삭제 (직위·이름·학번·학과·내 저장소 지정)
   sgd admin list                               관리자/교수 목록
   sgd admin bootstrap <id>                     첫 최고관리자 ID 계정 (임시 비밀번호를 한 번만 보여 줌)
   sgd admin reset <id>                         운영자 ID 계정 비상 복구 (새 임시 비밀번호, OTP·잠금 초기화)
@@ -15,7 +16,7 @@ import sys
 
 from . import config
 from .check import Db
-from .util import Abort, http, info, ok, title, warn
+from .util import Abort, ask, http, info, ok, title, warn
 
 LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
@@ -76,6 +77,49 @@ def remove(target, login):
         raise Abort(f"users에 없음: {login}")
     _show(rows)
     ok("해제됨")
+
+
+def delete(target, login, auto_yes=False):
+    """GitHub 계정의 users 행을 지운다 (직위, 회원가입 정보, 내 저장소 지정).
+    저장소·활동·프로그램 지정과 App 설치는 그대로다. 감사 기록은 지우지 않고 작업자만 비운다 (화면에는 '-')."""
+    title(f"GitHub 계정 삭제 ({target.name})")
+    login = _login(login)
+    found = _rows(target, f"""
+        SELECT u.id, u.login, u.role,
+               (SELECT count(*) FROM user_repos r WHERE r.user_id = u.id),
+               (SELECT count(*) FROM audit_logs l WHERE l.actor_user_id = u.id),
+               (SELECT count(*) FROM users o WHERE o.role IN ('SUPER_ADMIN', 'ADMIN') AND o.id <> u.id)
+        FROM users u WHERE lower(u.login) = lower('{login}') AND u.github_id IS NOT NULL""")
+    if not found:
+        raise Abort(f"가입한 GitHub 계정 중에 없음: {login} (운영자 ID 계정은 최고관리자가 '운영자 계정'에서 비활성화)")
+    if len(found) > 1:
+        raise Abort(f"같은 로그인의 계정이 여러 개입니다 (id {', '.join(r[0] for r in found)})")
+    user_id, name, role, repos, logs, admins = found[0]
+    if role == "SUPER_ADMIN":
+        raise Abort("최고관리자 계정은 지울 수 없습니다")
+    if role == "ADMIN" and int(admins) == 0:
+        raise Abort("이 계정을 지우면 관리자가 한 명도 남지 않습니다. 먼저 'sgd admin bootstrap <id>'로 "
+                    "최고관리자 ID 계정을 만들고 로그인되는지 확인한 뒤 지우세요")
+    info(f"id {user_id} | {name} | {role} | 내 저장소 지정 {repos}개 | 이 계정이 남긴 감사 기록 {logs}건")
+    warn("직위, 회원가입 정보(이름·학번·학과), 내 저장소 지정을 지웁니다. 되돌릴 수 없습니다.")
+    info("저장소·활동 기록·프로그램 지정과 GitHub App 설치는 그대로입니다. 감사 기록은 남기고 작업자만 비웁니다.")
+    info("이 GitHub 계정으로 다시 로그인하면 새 계정으로 처음부터 가입합니다.")
+    if not auto_yes and ask(f"삭제하려면 로그인 '{name}'을(를) 그대로 입력").lower() != name.lower():
+        raise Abort("취소 (로그인이 다름)")
+    uid = int(user_id)
+    rows = _rows(target, f"""
+        WITH t AS (SELECT id FROM users
+                   WHERE id = {uid} AND github_id IS NOT NULL AND role <> 'SUPER_ADMIN'
+                     AND (role <> 'ADMIN' OR EXISTS (SELECT 1 FROM users o
+                                                     WHERE o.role IN ('SUPER_ADMIN', 'ADMIN') AND o.id <> {uid}))),
+             a AS (UPDATE audit_logs SET actor_user_id = NULL WHERE actor_user_id IN (SELECT id FROM t) RETURNING id),
+             d AS (DELETE FROM users WHERE id IN (SELECT id FROM t) RETURNING id, login),
+             l AS (INSERT INTO audit_logs (actor_user_id, action, target)
+                   SELECT NULL, 'USER_DELETED_BY_SGD', 'user:' || id FROM d RETURNING id)
+        SELECT d.id, d.login, (SELECT count(*) FROM a) FROM d""")
+    if not rows:
+        raise Abort("지우지 못했습니다 (그 사이 직위나 관리자 수가 바뀜). 'sgd admin list'로 확인하고 다시 실행하세요")
+    ok(f"{name} 삭제됨 (감사 기록 {rows[0][2]}건은 작업자 '-'로 남김)")
 
 
 def _operators():

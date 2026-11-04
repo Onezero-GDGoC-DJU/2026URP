@@ -54,7 +54,9 @@ IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080
 
 - GitHub App 설치 정리: `./sgd app list`(설치된 계정 목록), `./sgd app uninstall <번호>`(App 소유자 권한으로 그 설치 삭제, 계정 이름을 입력해 확인).
   App 키는 SSM `github-app-key`에서 읽어 메모리에서만 쓴다. 지우면 installation.deleted 이벤트로 저장소가 '제외됨'이 된다
-- 관리자 지정: `./sgd admin add <github-login> [--target aws]` (로그인 전에 지정해도 된다). 목록 `sgd admin list`, 해제 `sgd admin remove`
+- 관리자 지정: `./sgd admin add <github-login> [--target aws]` (로그인 전에 지정해도 된다). 목록 `sgd admin list`, 해제 `sgd admin remove`,
+  가입 정보 삭제 `sgd admin delete <github-login>` (직위·이름·학번·학과·내 저장소 지정을 지움. 감사 기록은 작업자만 비우고 남김,
+  관리자가 한 명도 남지 않으면 거부. 다시 로그인하면 새로 가입)
 - 관리자 API는 M1 관리자 토큰(`Authorization: Bearer`)으로도 조회할 수 있다 (점검용)
 - 로그인에는 `GITHUB_CLIENT_SECRET`(SSM `github-client-secret`)이 있어야 한다. 없으면 `/auth/github/login`이 503
 - 로그인 실패 원인은 api 로그의 `github login failed`/`github login error`에 GitHub 오류 코드로만 남는다 (code·토큰·secret은 남기지 않음).

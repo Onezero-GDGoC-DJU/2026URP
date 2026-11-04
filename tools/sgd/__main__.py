@@ -12,6 +12,7 @@
   sgd web deploy [폴더]        SPA 빌드(기본 web/dist)를 S3 web에 올림 (aws면 CloudFront 무효화)
   sgd db contract|reset|psql  로컬 DB: 계약 스키마 생성 / 비우기 / 접속
   sgd admin add|remove|list   관리자 지정 (GitHub 로그인 기준, --target aws 가능)
+  sgd admin delete <login>    GitHub 계정의 가입 정보 삭제 (다시 로그인하면 새로 가입)
   sgd admin bootstrap <id>    첫 최고관리자 ID 계정 (임시 비밀번호 한 번 표시)
   sgd admin reset <id>        운영자 ID 계정 비상 복구 (새 임시 비밀번호, OTP 초기화)
   sgd app list                GitHub App이 설치된 계정 목록 (App 키는 SSM에서)
@@ -240,6 +241,8 @@ def build_parser():
     s = msub.add_parser("add"); s.add_argument("login"); s.add_argument("--professor", action="store_true")
     s.add_argument("--target", choices=config.TARGETS)
     s = msub.add_parser("remove"); s.add_argument("login"); s.add_argument("--target", choices=config.TARGETS)
+    s = msub.add_parser("delete"); s.add_argument("login"); s.add_argument("--yes", action="store_true")
+    s.add_argument("--target", choices=config.TARGETS)
     s = msub.add_parser("list"); s.add_argument("--target", choices=config.TARGETS)
     s = msub.add_parser("bootstrap"); s.add_argument("username"); s.add_argument("--target", choices=config.TARGETS)
     s = msub.add_parser("reset"); s.add_argument("username"); s.add_argument("--target", choices=config.TARGETS)
@@ -299,6 +302,8 @@ def main(argv=None):
                 admin.add(t, args.login, "PROFESSOR" if args.professor else "ADMIN")
             elif args.admin_cmd == "remove":
                 admin.remove(t, args.login)
+            elif args.admin_cmd == "delete":
+                admin.delete(t, args.login, args.yes)
             elif args.admin_cmd == "bootstrap":
                 admin.bootstrap(t, args.username)
             elif args.admin_cmd == "reset":
