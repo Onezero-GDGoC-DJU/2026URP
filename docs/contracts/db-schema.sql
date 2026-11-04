@@ -186,7 +186,8 @@ CREATE TABLE operator_credentials (
     totp_secret              text        NULL,                         -- 암호화한 OTP 비밀키 (등록 전 NULL)
     totp_enabled_at          timestamptz NULL,
     totp_last_step           bigint      NULL,                         -- 마지막으로 쓴 OTP 시간 단계 (재사용 방지)
-    failed_attempts          integer     NOT NULL DEFAULT 0,           -- 연속 실패 (5번이면 15분 잠금)
+    failed_attempts          integer     NOT NULL DEFAULT 0,           -- 연속 비밀번호 실패 (5번이면 15분 잠금)
+    otp_failed_attempts      integer     NOT NULL DEFAULT 0,           -- 연속 OTP 실패 (비밀번호가 맞아도 줄지 않음, 5번이면 잠금)
     locked_until             timestamptz NULL,
     disabled_at              timestamptz NULL,
     password_changed_at      timestamptz NULL,

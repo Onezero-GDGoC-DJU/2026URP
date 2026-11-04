@@ -575,7 +575,10 @@ def test_signup_saves_profile_and_consent_without_logging_it(client, monkeypatch
     conn, csrf = as_admin(client, monkeypatch, [[{"id": 1}], [{"id": 7}]], role="STUDENT")
     conn.results[0] = student(consented=False, profile=False)
     assert client.post("/api/me/profile", json=SIGNUP, headers=csrf).status_code == 204
-    assert conn.params[1] == ("홍길동", "20261234", "컴퓨터공학과", "STUDENT", True, 1)  # 앞뒤 공백 제거
+    saved = conn.params[1]
+    assert (saved["name"], saved["sid"], saved["dept"], saved["role"], saved["consent"], saved["id"]) == (
+        "홍길동", "20261234", "컴퓨터공학과", "STUDENT", True, 1)  # 앞뒤 공백 제거
+    assert saved["first"] is True and saved["old"] == "STUDENT" and saved["changed"] == "user:1 %"
     assert conn.params[2] == (1, "PROFILE_SET", "user:1")
     logged = json.dumps([r.getMessage() for r in api_log] + [getattr(r, "fields", {}) for r in api_log],
                         ensure_ascii=False)

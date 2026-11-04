@@ -709,7 +709,7 @@ export default function App() {
   }
 
   // 최고관리자: 운영자 계정 관리
-  async function operatorAction(method, url, body, successText) {
+  async function operatorAction(method, url, body, successText, issuedFor = '') {
     setBusy(true)
     setError('')
     setMessage('')
@@ -719,7 +719,7 @@ export default function App() {
 
       if (result?.temp_password) {
         setIssuedPassword({
-          username: result.item?.username || '',
+          username: result.item?.username || issuedFor,
           password: result.temp_password,
         })
       }
@@ -2167,7 +2167,7 @@ export default function App() {
                 사업·프로그램
                 <select
                   value={detail.program_id ?? ''}
-                  disabled={role !== 'ADMIN' || busy}
+                  disabled={!STATS_ROLES.includes(role) || busy}
                   onChange={async (event) => {
                     const value = event.target.value
                     const saved = await mutate(
@@ -3001,8 +3001,15 @@ export default function App() {
           <button
             className="secondary-button"
             onClick={async () => {
-              await logout()
+              // 단계 세션의 CSRF로 서버 세션까지 끝낸다 (공용 PC에서 다음 사람이 이어서 쓰지 못하게)
+              try {
+                await api('/auth/logout', { method: 'POST', csrf: adminFlow.csrf })
+              } catch {
+                // 이미 끝난 세션이어도 화면은 처음으로
+              }
               setAdminFlow({ stage: null, csrf: '' })
+              setAdminPassword({ current: '', next: '', confirm: '' })
+              setAdminOtp('')
               setOtpSetup(null)
             }}
           >
@@ -3160,11 +3167,8 @@ export default function App() {
                           'POST',
                           `/api/admin/operators/${account.id}/reset-password`,
                           undefined,
-                          `${account.username}의 임시 비밀번호를 다시 발급했습니다.`
-                        ).then(() =>
-                          setIssuedPassword((issued) =>
-                            issued ? { ...issued, username: account.username } : issued
-                          )
+                          `${account.username}의 임시 비밀번호를 다시 발급했습니다.`,
+                          account.username
                         )
                       }
                     >
@@ -3178,11 +3182,12 @@ export default function App() {
                           'POST',
                           `/api/admin/operators/${account.id}/reset-otp`,
                           undefined,
-                          `${account.username}의 OTP를 초기화했습니다. 다음 로그인 때 다시 등록합니다.`
+                          `${account.username}의 OTP를 초기화하고 임시 비밀번호를 새로 발급했습니다. 다음 로그인 때 비밀번호를 바꾸고 OTP를 다시 등록합니다.`,
+                          account.username
                         )
                       }
                     >
-                      OTP 초기화
+                      OTP 초기화 (임시 비밀번호도 새로)
                     </button>
                     <button
                       className="secondary-button"

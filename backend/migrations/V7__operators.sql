@@ -15,6 +15,7 @@ CREATE TABLE operator_credentials (
     totp_enabled_at          timestamptz NULL,
     totp_last_step           bigint      NULL,
     failed_attempts          integer     NOT NULL DEFAULT 0,
+    otp_failed_attempts      integer     NOT NULL DEFAULT 0,
     locked_until             timestamptz NULL,
     disabled_at              timestamptz NULL,
     password_changed_at      timestamptz NULL,

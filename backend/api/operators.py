@@ -14,6 +14,7 @@ import re
 import secrets
 import string
 import struct
+import threading
 import time
 import urllib.parse
 
@@ -29,17 +30,23 @@ USERNAME_RE = re.compile(r"^[a-z][a-z0-9._-]{3,31}$")
 ISSUER = "student-github-dashboard"
 
 _SCRYPT = {"n": 2**15, "r": 8, "p": 1, "dklen": 32, "maxmem": 64 * 1024 * 1024}
+# scrypt 하나가 약 32MiB를 쓴다. 로그인 요청이 몰려도 서버 메모리를 다 쓰지 않게 동시에 4개까지만 계산한다
+_HASH_SLOTS = threading.BoundedSemaphore(4)
 
 # 흔한 비밀번호 일부 (규칙을 통과하는 조합 위주)
 COMMON = {"password123!", "p@ssw0rd1234", "qwer1234!@#$", "admin1234!@#", "1q2w3e4r!@#$", "welcome123!@",
-          "passw0rd!234", "abcd1234!@#$", "iloveyou123!", "changeme123!"}
+          "passw0rd!234", "abcd1234!@#$", "iloveyou123!", "changeme123!", "password1234", "qwerty123456",
+          "qwerty123!@#", "1q2w3e4r5t6y", "asdf1234!@#$", "zxcv1234!@#$", "admin123456!", "letmein12345",
+          "dragon123456", "football1234", "baseball1234", "sunshine1234", "princess1234", "superman1234",
+          "trustno1!234", "q1w2e3r4t5y6", "!qaz2wsx3edc", "1qaz2wsx3edc", "qazwsx123456", "a1b2c3d4e5f6"}
 
 
 # ---------------------------------------------------------------- 비밀번호
 
 def hash_password(password):
     salt = secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, **_SCRYPT)
+    with _HASH_SLOTS:
+        digest = hashlib.scrypt(password.encode(), salt=salt, **_SCRYPT)
     return "scrypt$15$8$1$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(digest).decode()
 
 
@@ -51,8 +58,11 @@ def verify_password(password, stored):
         scheme, log_n, r, p, salt, digest = stored.split("$")
         if scheme != "scrypt":
             return False
-        actual = hashlib.scrypt(password.encode(), salt=base64.b64decode(salt), n=2 ** int(log_n), r=int(r),
-                                p=int(p), dklen=len(base64.b64decode(digest)), maxmem=_SCRYPT["maxmem"])
+        if (int(log_n), int(r), int(p)) != (15, 8, 1):  # 저장된 값이 해시 비용을 키우지 못하게
+            return False
+        with _HASH_SLOTS:
+            actual = hashlib.scrypt(password.encode(), salt=base64.b64decode(salt), n=2 ** int(log_n), r=int(r),
+                                    p=int(p), dklen=len(base64.b64decode(digest)), maxmem=_SCRYPT["maxmem"])
     except (ValueError, TypeError):
         return False
     return hmac.compare_digest(actual, base64.b64decode(digest))

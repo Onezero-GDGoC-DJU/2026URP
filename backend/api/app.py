@@ -5,6 +5,7 @@ M1: health, version, installations. P0 일부: GitHub 로그인, /api/me, 로그
 """
 
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -546,11 +547,17 @@ def save_profile(request: Request, body: ProfileIn):
     if consent_missing({**user, "role": role}) and not body.consent:
         return error(400, "consent_required", "수집·공개 범위 안내에 동의해야 가입할 수 있습니다.")
     try:
-        query("""UPDATE users SET name = %s, student_id = %s, department = %s, role = %s,
+        query("""UPDATE users SET name = %(name)s, student_id = %(sid)s, department = %(dept)s,
+                          role = CASE WHEN %(first)s AND registered_at IS NULL AND role = %(old)s
+                                           AND NOT EXISTS (SELECT 1 FROM audit_logs WHERE action = 'ROLE_CHANGED'
+                                                           AND target LIKE %(changed)s)
+                                      THEN %(role)s ELSE role END,
                           registered_at = COALESCE(registered_at, now()),
-                          consented_at = CASE WHEN %s THEN COALESCE(consented_at, now()) ELSE consented_at END
-                   WHERE id = %s RETURNING id""",
-              (body.name, body.student_id, body.department, role, body.consent, user["id"]), one=True)
+                          consented_at = CASE WHEN %(consent)s THEN COALESCE(consented_at, now()) ELSE consented_at END
+                   WHERE id = %(id)s RETURNING id""",
+              {"name": body.name, "sid": body.student_id, "dept": body.department, "first": first,
+               "old": user["role"], "role": role, "consent": body.consent, "id": user["id"],
+               "changed": f"user:{user['id']} %"}, one=True)
     except psycopg.errors.UniqueViolation:
         return error(409, "duplicate_student_id", "이미 가입된 학번입니다. 학번을 확인하고, 맞다면 운영자에게 문의하세요.")
     audit(user, "PROFILE_SET", f"user:{user['id']}")  # 이름·학번은 감사 기록에도 쓰지 않는다
@@ -773,47 +780,80 @@ def admin_repo(request: Request, repo_id: int = Path(ge=1, le=MAX_ID)):
 # 오류는 ID가 있는지 알 수 없게 같은 문구. 연속 5번 틀리면 15분 잠금, IP별로도 15분 20번 제한.
 
 PENDING_STAGES = ("PASSWORD_CHANGE", "OTP_SETUP", "OTP")
-INVALID_LOGIN = "ID 또는 비밀번호가 올바르지 않습니다."
+INVALID_LOGIN = "ID 또는 비밀번호가 올바르지 않거나, 실패가 많아 잠시 잠겼습니다. 잠긴 경우 15분 뒤 다시 시도하세요."
 
 
 def client_ip(request):
-    """CloudFront → Caddy → api 순서라 X-Forwarded-For의 뒤에서 두 번째가 실제 접속 IP (CloudFront가 붙인 값)."""
-    forwarded = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",") if part.strip()]
-    if len(forwarded) >= 2:
-        return forwarded[-2][:64]
-    if forwarded:
-        return forwarded[-1][:64]
-    return (request.client.host if request.client else "unknown")[:64]
+    """실제 접속 IP. 운영은 CloudFront가 붙이는 CloudFront-Viewer-Address(ip:port)를 쓴다
+    (origin request policy AllViewerAndCloudFrontHeaders-2022-06. Caddy는 X-Origin-Verify가 맞는 요청만 받는다).
+    Caddy가 X-Forwarded-For를 CloudFront 주소로 바꾸므로 그 값은 쓰지 않는다. IPv6는 /64로 묶는다."""
+    viewer = request.headers.get("cloudfront-viewer-address", "").strip()
+    address = viewer.rsplit(":", 1)[0].strip("[]") if ":" in viewer else ""
+    if not address:
+        address = request.client.host if request.client else ""
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return "unknown"
+    if parsed.version == 6:
+        return str(ipaddress.ip_network(f"{parsed}/64", strict=False))
+    return str(parsed)
 
 
-def ip_blocked(ip):
-    row = query("SELECT count(*) AS n FROM login_attempts WHERE ip = %s AND at > now() - make_interval(secs => %s)",
-                (ip, operators.IP_WINDOW_SECONDS), one=True)
-    return row["n"] >= operators.IP_LIMIT
+IP_COUNT_SQL = "SELECT count(*) AS n FROM login_attempts WHERE ip = %s AND at > now() - make_interval(secs => %s)"
 
 
-def record_ip_failure(ip):
+def ip_reserve(ip):
+    """시도를 확인하기 전에 먼저 기록하고 센다 (동시 요청으로 한도를 넘지 못하게). 한도를 넘었으면 True."""
+    if query(IP_COUNT_SQL, (ip, operators.IP_WINDOW_SECONDS), one=True)["n"] >= operators.IP_LIMIT:
+        return True  # 막힌 동안의 요청은 기록하지 않는다 (표가 끝없이 커지지 않게)
     query("INSERT INTO login_attempts (ip) VALUES (%s) RETURNING ip", (ip,), one=True)
     query("DELETE FROM login_attempts WHERE at < now() - interval '1 day' RETURNING ip")
+    return query(IP_COUNT_SQL, (ip, operators.IP_WINDOW_SECONDS), one=True)["n"] > operators.IP_LIMIT
 
 
-def credential_failure(user_id):
-    """비밀번호·OTP를 틀림: 연속 실패를 세고 LOCK_AFTER번이면 잠그고 그 계정의 세션을 모두 끝낸다."""
-    row = query("""UPDATE operator_credentials SET
-                         failed_attempts = CASE WHEN failed_attempts + 1 >= %(n)s THEN 0 ELSE failed_attempts + 1 END,
-                         locked_until = CASE WHEN failed_attempts + 1 >= %(n)s
-                                             THEN now() + make_interval(secs => %(lock)s) ELSE locked_until END
-                     WHERE user_id = %(id)s RETURNING locked_until > now() AS locked""",
-                {"n": operators.LOCK_AFTER, "lock": operators.LOCK_SECONDS, "id": user_id}, one=True)
-    if row and row["locked"]:
-        query("DELETE FROM operator_sessions WHERE user_id = %s RETURNING user_id", (user_id,))
+ATTEMPT_COUNTERS = ("failed_attempts", "otp_failed_attempts")
+
+
+def reserve_attempt(user_id, counter):
+    """비밀번호(failed_attempts)·OTP(otp_failed_attempts) 시도 하나를 확인하기 전에 먼저 센다.
+    원자적이라 동시에 보내도 한도를 넘지 못한다. 잠겼거나 어느 한도라도 찼으면 None.
+    비밀번호가 맞으면 비밀번호 횟수만 0이 되고, OTP 횟수는 OTP까지 맞아야 0이 된다
+    (비밀번호를 아는 사람이 로그인을 되풀이하며 OTP를 끝없이 시도하지 못하게)."""
+    if counter not in ATTEMPT_COUNTERS:
+        raise ValueError(counter)
+    row = query(f"""UPDATE operator_credentials SET {counter} = {counter} + 1
+                    WHERE user_id = %(id)s AND failed_attempts < %(n)s AND otp_failed_attempts < %(n)s
+                      AND (locked_until IS NULL OR locked_until <= now())
+                    RETURNING {counter} AS n""", {"id": user_id, "n": operators.LOCK_AFTER}, one=True)
+    if row is None:
+        lock_account(user_id, only_if_full=True)  # 횟수만 차고 잠기지 않은 채로 남지 않게
+    return row
+
+
+def lock_account(user_id, only_if_full=False):
+    """15분 잠금 (횟수는 0으로). 진행 중인 로그인 단계 세션만 끝낸다:
+    이미 로그인해 쓰고 있는 세션은 남긴다 (ID만 아는 사람이 틀린 비밀번호로 쫓아낼 수 없게)."""
+    row = query("""UPDATE operator_credentials SET failed_attempts = 0, otp_failed_attempts = 0,
+                          locked_until = now() + make_interval(secs => %(lock)s)
+                   WHERE user_id = %(id)s
+                     AND (NOT %(full)s OR failed_attempts >= %(n)s OR otp_failed_attempts >= %(n)s)
+                   RETURNING user_id""",
+                {"id": user_id, "lock": operators.LOCK_SECONDS, "full": only_if_full, "n": operators.LOCK_AFTER},
+                one=True)
+    if row:
+        query("DELETE FROM operator_sessions WHERE user_id = %s AND stage <> 'ACTIVE' RETURNING user_id", (user_id,))
         audit({"id": user_id}, "ADMIN_LOCKED", f"operator:{user_id}")
-        return True
-    return False
+    return bool(row)
 
 
-def set_operator_cookie(response, token):
-    response.set_cookie(OPERATOR_COOKIE, token, max_age=operators.SESSION_SECONDS, path="/", httponly=True,
+def attempt_failed(user_id, reserved):
+    """확인에 실패한 시도. 이 시도로 한도가 찼으면 잠그고 True."""
+    return reserved["n"] >= operators.LOCK_AFTER and lock_account(user_id)
+
+
+def set_operator_cookie(response, token, max_age):
+    response.set_cookie(OPERATOR_COOKIE, token, max_age=max_age, path="/", httponly=True,
                         secure=auth.secure_cookies(), samesite="strict")
     response.headers["Cache-Control"] = "no-store"
 
@@ -831,18 +871,21 @@ def next_stage(cred):
 
 
 def activate(user, old_hash):
-    """OTP까지 마침 → 새 토큰으로 ACTIVE 세션 (이전 단계 세션은 지운다)."""
+    """OTP까지 마침 → 새 토큰으로 ACTIVE 세션. 단계 세션이 그사이 지워졌으면(로그아웃·잠금·비활성) 로그인하지 않는다."""
     token, digest = operators.new_session_token()
-    query("""WITH old AS (DELETE FROM operator_sessions WHERE id_hash = %(old)s RETURNING ip)
-               INSERT INTO operator_sessions (id_hash, user_id, stage, expires_at, ip)
-               VALUES (%(h)s, %(id)s, 'ACTIVE', now() + make_interval(secs => %(ttl)s), (SELECT ip FROM old))
-               RETURNING id_hash""",
-          {"old": old_hash, "h": digest, "id": user["id"], "ttl": operators.SESSION_SECONDS}, one=True)
-    query("""UPDATE operator_credentials SET last_login_at = now(), failed_attempts = 0
+    row = query("""WITH old AS (DELETE FROM operator_sessions WHERE id_hash = %(old)s AND stage <> 'ACTIVE'
+                                RETURNING ip, user_id)
+                   INSERT INTO operator_sessions (id_hash, user_id, stage, expires_at, ip)
+                   SELECT %(h)s, user_id, 'ACTIVE', now() + make_interval(secs => %(ttl)s), ip FROM old
+                   RETURNING id_hash""",
+                {"old": old_hash, "h": digest, "ttl": operators.SESSION_SECONDS}, one=True)
+    if not row:
+        return error(401, "login_required", "다시 로그인하세요 (단계가 끝났거나 시간이 지났습니다).")
+    query("""UPDATE operator_credentials SET last_login_at = now(), failed_attempts = 0, otp_failed_attempts = 0
                WHERE user_id = %s RETURNING user_id""", (user["id"],), one=True)
     audit(user, "ADMIN_LOGIN", f"operator:{user['id']}")
     response = no_store({"stage": "ACTIVE", "csrf_token": auth.csrf_token({"n": digest})})
-    set_operator_cookie(response, token)
+    set_operator_cookie(response, token, operators.SESSION_SECONDS)
     return response
 
 
@@ -853,36 +896,37 @@ class AdminLoginIn(BaseModel):
 
 @app.post("/auth/admin/login")
 def admin_login(request: Request, body: AdminLoginIn):
+    """ID/PW. 실패는 이유(없는 ID, 틀린 비밀번호, 잠김, 비활성)와 상관없이 같은 401과 문구다.
+    시도는 해시를 계산하기 전에 계정·IP 모두 먼저 센다 (동시 요청으로 한도를 넘지 못하게)."""
     ip = client_ip(request)
-    if ip_blocked(ip):
+    if ip_reserve(ip):
         return error(429, "too_many_attempts", "로그인 시도가 너무 많습니다. 15분 뒤 다시 시도하세요.")
-    cred = query("""SELECT c.user_id, c.username, c.password_hash, c.must_change_password, c.temp_password_expires_at,
-                             c.totp_enabled_at, c.locked_until > now() AS locked, c.disabled_at, u.role,
-                             c.temp_password_expires_at < now() AS temp_expired
-                      FROM operator_credentials c JOIN users u ON u.id = c.user_id
-                      WHERE c.username = %s""", (body.username,), one=True)
-    # 없는 ID에도 같은 시간 (해시 계산은 늘 한다)
-    password_ok = operators.verify_password(body.password, cred["password_hash"] if cred else operators.DUMMY_HASH)
-    if not cred or cred["disabled_at"] or cred["role"] not in STATS_ROLES:
-        record_ip_failure(ip)
-        audit({"id": None}, "ADMIN_LOGIN_FAILED", f"username:{body.username[:32]}")
+    cred = query("""SELECT c.user_id, c.password_hash, c.must_change_password, c.totp_enabled_at, c.disabled_at,
+                           u.role, c.temp_password_expires_at < now() AS temp_expired
+                    FROM operator_credentials c JOIN users u ON u.id = c.user_id
+                    WHERE c.username = %s""", (body.username,), one=True)
+    eligible = cred is not None and not cred["disabled_at"] and cred["role"] in STATS_ROLES
+    reserved = reserve_attempt(cred["user_id"], "failed_attempts") if eligible else None
+    # 없는 ID·잠김·비활성도 같은 시간이 걸리게 해시는 늘 계산한다 (잠긴 동안에는 진짜 비밀번호와 비교하지 않는다)
+    password_ok = operators.verify_password(body.password, cred["password_hash"] if reserved else operators.DUMMY_HASH)
+    if not reserved or not password_ok:
+        # 입력한 ID 원문은 남기지 않는다 (ID 칸에 비밀번호를 잘못 넣는 경우가 있다)
+        audit({"id": cred["user_id"] if cred else None}, "ADMIN_LOGIN_FAILED",
+              f"operator:{cred['user_id']}" if cred else "unknown_id")
+        if reserved:
+            attempt_failed(cred["user_id"], reserved)
         return error(401, "invalid_credentials", INVALID_LOGIN)
-    if cred["locked"]:
-        record_ip_failure(ip)
-        if password_ok:  # 비밀번호를 아는 사람에게만 잠김을 알려 준다
-            return error(423, "locked", "로그인 실패가 많아 계정이 15분 동안 잠겼습니다. 잠시 뒤 다시 시도하세요.")
-        return error(401, "invalid_credentials", INVALID_LOGIN)
-    if not password_ok:
-        record_ip_failure(ip)
-        locked = credential_failure(cred["user_id"])
-        audit({"id": cred["user_id"]}, "ADMIN_LOGIN_FAILED", f"operator:{cred['user_id']}")
-        if locked:
-            return error(423, "locked", "로그인 실패가 많아 계정이 15분 동안 잠겼습니다. 잠시 뒤 다시 시도하세요.")
-        return error(401, "invalid_credentials", INVALID_LOGIN)
-    if cred["must_change_password"] and cred["temp_expired"]:
-        return error(401, "temp_password_expired", "임시 비밀번호가 만료됐습니다. 최고관리자에게 다시 발급받으세요.")
+    # 비밀번호가 맞음: 비밀번호 횟수만 0 (OTP 횟수는 OTP까지 맞아야 0)
     query("UPDATE operator_credentials SET failed_attempts = 0 WHERE user_id = %s RETURNING user_id",
           (cred["user_id"],), one=True)
+    if cred["must_change_password"] and cred["temp_expired"]:
+        return error(401, "temp_password_expired", "임시 비밀번호가 만료됐습니다. 최고관리자에게 다시 발급받으세요.")
+    # 맞힌 시도는 IP 한도에서 뺀다 (정상 사용자가 막히지 않게)
+    query("""DELETE FROM login_attempts WHERE ctid IN (
+               SELECT ctid FROM login_attempts WHERE ip = %s ORDER BY at DESC LIMIT 1) RETURNING ip""", (ip,))
+    if not cred["totp_enabled_at"]:  # 등록 전 비밀키는 로그인마다 새로 (버려진 등록 화면의 키를 쓰지 못하게)
+        query("UPDATE operator_credentials SET totp_secret = NULL WHERE user_id = %s AND totp_enabled_at IS NULL "
+              "RETURNING user_id", (cred["user_id"],), one=True)
     stage = next_stage(cred)
     token, digest = operators.new_session_token()
     query("""INSERT INTO operator_sessions (id_hash, user_id, stage, expires_at, ip)
@@ -890,7 +934,7 @@ def admin_login(request: Request, body: AdminLoginIn):
           (digest, cred["user_id"], stage, operators.PENDING_SECONDS, ip), one=True)
     audit({"id": cred["user_id"]}, "ADMIN_PASSWORD_OK", f"operator:{cred['user_id']} next:{stage}")
     response = no_store({"stage": stage, "csrf_token": auth.csrf_token({"n": digest})})
-    set_operator_cookie(response, token)
+    set_operator_cookie(response, token, operators.PENDING_SECONDS)
     return response
 
 
@@ -924,21 +968,24 @@ def admin_password(request: Request, body: PasswordChangeIn):
     user, session, denied = pending(request, ("PASSWORD_CHANGE", "ACTIVE"))
     if denied:
         return denied
-    cred = query("""SELECT password_hash, username, totp_enabled_at, locked_until > now() AS locked
-                      FROM operator_credentials WHERE user_id = %s""", (user["id"],), one=True)
-    if cred["locked"]:
+    cred = query("SELECT password_hash, username, totp_enabled_at FROM operator_credentials WHERE user_id = %s",
+                 (user["id"],), one=True)
+    reserved = reserve_attempt(user["id"], "failed_attempts")
+    if not reserved:
         return error(423, "locked", "로그인 실패가 많아 계정이 15분 동안 잠겼습니다.")
     if not operators.verify_password(body.current_password, cred["password_hash"]):
-        locked = credential_failure(user["id"])
+        locked = attempt_failed(user["id"], reserved)
         return error(423 if locked else 401, "locked" if locked else "invalid_credentials",
                      "계정이 15분 동안 잠겼습니다." if locked else "지금 비밀번호가 올바르지 않습니다.")
+    query("UPDATE operator_credentials SET failed_attempts = 0 WHERE user_id = %s RETURNING user_id",
+          (user["id"],), one=True)
     problems = operators.password_problems(body.new_password, cred["username"], cred["password_hash"])
     if not operators.alphabet_ok(body.new_password):
         problems.append("비밀번호에는 영문, 숫자, 키보드 특수문자만 쓸 수 있습니다.")
     if problems:
         return error(400, "weak_password", " ".join(problems))
     query("""UPDATE operator_credentials SET password_hash = %s, must_change_password = false,
-                      temp_password_expires_at = NULL, password_changed_at = now(), failed_attempts = 0
+                      temp_password_expires_at = NULL, password_changed_at = now()
                WHERE user_id = %s RETURNING user_id""", (operators.hash_password(body.new_password), user["id"]),
           one=True)
     query("DELETE FROM operator_sessions WHERE user_id = %s AND id_hash <> %s RETURNING user_id",
@@ -958,12 +1005,20 @@ def admin_otp_setup(request: Request):
     user, session = current_operator(request, stages=("OTP_SETUP",))
     if not user:
         return error(401, "login_required", "다시 로그인하세요.")
-    cred = query("SELECT totp_secret, username FROM operator_credentials WHERE user_id = %s", (user["id"],), one=True)
-    secret = operators.decrypt_secret(cred["totp_secret"]) if cred["totp_secret"] else None
+    cred = query("SELECT totp_secret, totp_enabled_at, username FROM operator_credentials WHERE user_id = %s",
+                 (user["id"],), one=True)
+    if cred["totp_enabled_at"]:  # 이미 등록된 키는 어떤 단계 세션에도 다시 보여 주지 않는다
+        return error(409, "otp_state", "OTP가 이미 등록됐습니다. 다시 로그인하세요.")
+    stored = cred["totp_secret"]
+    secret = operators.decrypt_secret(stored) if stored else None
     if not secret:
-        secret = operators.new_totp_secret()
-        query("UPDATE operator_credentials SET totp_secret = %s WHERE user_id = %s RETURNING user_id",
-              (operators.encrypt_secret(secret), user["id"]), one=True)
+        fresh = operators.new_totp_secret()
+        saved = query("""UPDATE operator_credentials SET totp_secret = %s
+                         WHERE user_id = %s AND totp_enabled_at IS NULL AND totp_secret IS NOT DISTINCT FROM %s
+                         RETURNING user_id""", (operators.encrypt_secret(fresh), user["id"], stored), one=True)
+        if not saved:
+            return error(409, "otp_state", "OTP 상태가 바뀌었습니다. 다시 로그인하세요.")
+        secret = fresh
     return no_store({"secret": secret, "otpauth_uri": operators.otpauth_uri(cred["username"], secret)})
 
 
@@ -971,26 +1026,35 @@ class OtpIn(BaseModel):
     code: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9]{6}$")]
 
 
-def check_otp(user, code, enrolling):
-    """OTP 확인. 맞으면 None, 틀리면 오류 응답 (틀린 것도 연속 실패에 들어간다)."""
-    cred = query("""SELECT totp_secret, totp_last_step, totp_enabled_at, locked_until > now() AS locked
+def check_otp(user, code, enrolling, ip):
+    """OTP 확인. 맞으면 None, 틀리면 오류 응답 (틀린 것도 연속 실패와 IP 한도에 들어간다)."""
+    cred = query("""SELECT totp_secret, totp_last_step, totp_enabled_at
                       FROM operator_credentials WHERE user_id = %s""", (user["id"],), one=True)
-    if cred["locked"]:
-        return error(423, "locked", "로그인 실패가 많아 계정이 15분 동안 잠겼습니다.")
     if enrolling == bool(cred["totp_enabled_at"]) or not cred["totp_secret"]:
         return error(409, "otp_state", "OTP 상태가 바뀌었습니다. 다시 로그인하세요.")
     secret = operators.decrypt_secret(cred["totp_secret"])
     if not secret:
         return error(409, "otp_reset_required", "OTP를 다시 등록해야 합니다. 최고관리자에게 OTP 초기화를 요청하세요.")
+    reserved = reserve_attempt(user["id"], "otp_failed_attempts")
+    if not reserved:
+        return error(423, "locked", "로그인 실패가 많아 계정이 15분 동안 잠겼습니다.")
     step = operators.verify_totp(secret, code, cred["totp_last_step"])
+    if step is not None:
+        # 같은 코드로 동시에 여러 번 들어오지 못하게: 마지막 단계보다 클 때만, 확인한 그 키일 때만 (원자적)
+        used = query("""UPDATE operator_credentials SET totp_last_step = %(step)s,
+                               totp_enabled_at = COALESCE(totp_enabled_at, now())
+                        WHERE user_id = %(id)s AND totp_secret = %(stored)s
+                          AND (totp_last_step IS NULL OR totp_last_step < %(step)s)
+                        RETURNING user_id""", {"step": step, "id": user["id"], "stored": cred["totp_secret"]},
+                     one=True)
+        if not used:
+            step = None
     if step is None:
-        locked = credential_failure(user["id"])
+        ip_reserve(ip)
         audit(user, "ADMIN_OTP_FAILED", f"operator:{user['id']}")
+        locked = attempt_failed(user["id"], reserved)
         return error(423 if locked else 401, "locked" if locked else "invalid_otp",
                      "계정이 15분 동안 잠겼습니다." if locked else "OTP 코드가 올바르지 않습니다.")
-    query("""UPDATE operator_credentials SET totp_last_step = %s,
-                      totp_enabled_at = COALESCE(totp_enabled_at, now())
-               WHERE user_id = %s RETURNING user_id""", (step, user["id"]), one=True)
     if enrolling:
         audit(user, "OTP_ENROLLED", f"operator:{user['id']}")
     return None
@@ -1001,7 +1065,7 @@ def admin_otp_setup_finish(request: Request, body: OtpIn):
     user, session, denied = pending(request, ("OTP_SETUP",))
     if denied:
         return denied
-    failed = check_otp(user, body.code, enrolling=True)
+    failed = check_otp(user, body.code, enrolling=True, ip=client_ip(request))
     return failed or activate(user, session["n"])
 
 
@@ -1010,7 +1074,7 @@ def admin_otp(request: Request, body: OtpIn):
     user, session, denied = pending(request, ("OTP",))
     if denied:
         return denied
-    failed = check_otp(user, body.code, enrolling=False)
+    failed = check_otp(user, body.code, enrolling=False, ip=client_ip(request))
     return failed or activate(user, session["n"])
 
 
@@ -1042,7 +1106,7 @@ def issue_temp_password(user_id):
     password = operators.temp_password()
     query("""UPDATE operator_credentials SET password_hash = %s, must_change_password = true,
                       temp_password_expires_at = now() + make_interval(secs => %s),
-                      failed_attempts = 0, locked_until = NULL
+                      failed_attempts = 0, otp_failed_attempts = 0, locked_until = NULL
                WHERE user_id = %s RETURNING user_id""",
           (operators.hash_password(password), operators.TEMP_PASSWORD_SECONDS, user_id), one=True)
     query("DELETE FROM operator_sessions WHERE user_id = %s RETURNING user_id", (user_id,))
@@ -1109,9 +1173,9 @@ def reset_operator_otp(request: Request, user_id: int = Path(ge=1, le=MAX_ID)):
         return denied
     query("""UPDATE operator_credentials SET totp_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL
                WHERE user_id = %s RETURNING user_id""", (user_id,), one=True)
-    query("DELETE FROM operator_sessions WHERE user_id = %s RETURNING user_id", (user_id,))
+    password = issue_temp_password(user_id)  # 세션도 여기서 끝난다
     audit(actor, "OPERATOR_OTP_RESET", f"operator:{user_id}")
-    return Response(status_code=204)
+    return no_store({"temp_password": password})
 
 
 class OperatorPatch(BaseModel):

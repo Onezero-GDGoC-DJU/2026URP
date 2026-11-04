@@ -116,20 +116,106 @@ def test_super_admin_first_login_forces_password_change_and_otp(client, db):
     assert ok.json()["stage"] == "ACTIVE"
 
 
-def test_lockout_generic_errors_and_ip_limit(client, db):
+def locked(db, username="superadmin"):
+    with db() as conn:
+        return conn.execute("SELECT locked_until > now() AS locked FROM operator_credentials WHERE username = %s",
+                            (username,)).fetchone()["locked"]
+
+
+def test_lockout_is_silent_and_not_a_password_oracle(client, db):
     make_operator(db, "superadmin", password=STRONG, must_change=False)
     unknown = login(client, "nobody", STRONG)
     wrong = login(client, "superadmin", "Wrong-Password-1!")
-    assert unknown.json() == wrong.json() == {"error": "invalid_credentials", "message": api.INVALID_LOGIN}
-    for _ in range(operators.LOCK_AFTER - 2):
-        assert login(client, "superadmin", "Wrong-Password-1!").status_code == 401
-    assert login(client, "superadmin", "Wrong-Password-1!").status_code == 423    # 5번째에 잠김
-    assert login(client, "superadmin", STRONG).json()["error"] == "locked"       # 맞는 비밀번호도 잠김
-    assert login(client, "superadmin", "Wrong-Password-1!").json()["error"] == "invalid_credentials"
+    generic = {"error": "invalid_credentials", "message": api.INVALID_LOGIN}
+    assert unknown.json() == wrong.json() == generic
+    for _ in range(operators.LOCK_AFTER - 1):
+        assert login(client, "superadmin", "Wrong-Password-1!").json() == generic  # 5번째도 같은 응답 (ID 존재 안 드러냄)
+    assert locked(db)
+    assert login(client, "superadmin", STRONG).json() == generic  # 잠긴 동안 맞는 비밀번호도 같은 응답
     with db() as conn:
-        conn.execute("UPDATE operator_credentials SET locked_until = NULL")
-        conn.execute("INSERT INTO login_attempts (ip) SELECT 'testclient' FROM generate_series(1, 20)")
-    assert login(client, "superadmin", STRONG).status_code == 429
+        audit = [r["target"] for r in conn.execute("SELECT target FROM audit_logs")]
+    assert "unknown_id" in audit and not any("nobody" in t for t in audit)  # 입력한 ID 원문은 남기지 않음
+
+
+def test_ip_limit_uses_cloudfront_viewer_address(client, db):
+    make_operator(db, "superadmin", password=STRONG, must_change=False)
+    viewer = {"CloudFront-Viewer-Address": "203.0.113.5:44321"}
+    with db() as conn:
+        conn.execute("INSERT INTO login_attempts (ip) SELECT '203.0.113.5' FROM generate_series(1, 20)")
+    assert client.post("/auth/admin/login", json={"username": "superadmin", "password": STRONG},
+                       headers=viewer).status_code == 429
+    other = {"CloudFront-Viewer-Address": "198.51.100.7:1234"}
+    assert client.post("/auth/admin/login", json={"username": "superadmin", "password": STRONG},
+                       headers=other).json()["stage"] == "OTP_SETUP"
+
+
+def test_otp_guessing_locks_even_with_the_right_password(client, db):
+    make_operator(db, "superadmin")
+    secret, _ = full_login(client, db, "superadmin", "Temp-Password-1!")
+    client.cookies.clear()
+    first = login(client, "superadmin", STRONG)
+    csrf = {"X-CSRF-Token": first.json()["csrf_token"]}
+    for _ in range(3):
+        assert client.post("/auth/admin/otp", json={"code": "000000"}, headers=csrf).status_code == 401
+    client.cookies.clear()
+    again = login(client, "superadmin", STRONG)  # 비밀번호가 맞아도 OTP 실패 횟수는 그대로
+    csrf = {"X-CSRF-Token": again.json()["csrf_token"]}
+    assert client.post("/auth/admin/otp", json={"code": "000000"}, headers=csrf).status_code == 401
+    assert client.post("/auth/admin/otp", json={"code": "000000"}, headers=csrf).status_code == 423  # 합쳐서 5번
+    assert locked(db)
+    client.cookies.clear()
+    assert login(client, "superadmin", STRONG).json()["error"] == "invalid_credentials"
+
+
+def test_attacker_lockout_does_not_end_active_sessions(client, db):
+    make_operator(db, "superadmin")
+    full_login(client, db, "superadmin", "Temp-Password-1!")
+    attacker = TestClient(api.app, follow_redirects=False)
+    for _ in range(operators.LOCK_AFTER):
+        login(attacker, "superadmin", "Wrong-Password-1!")
+    assert locked(db)
+    assert client.get("/api/me").status_code == 200  # 이미 로그인한 최고관리자는 쫓겨나지 않는다
+
+
+def test_typos_then_right_password_keep_the_full_otp_budget(client, db):
+    make_operator(db, "superadmin")
+    secret, _ = full_login(client, db, "superadmin", "Temp-Password-1!")
+    client.cookies.clear()
+    for _ in range(operators.LOCK_AFTER - 1):  # 비밀번호 4번 틀림
+        assert login(client, "superadmin", "Wrong-Password-1!").status_code == 401
+    right = login(client, "superadmin", STRONG)
+    assert right.json()["stage"] == "OTP"  # 5번째에 맞히면 비밀번호 횟수는 0
+    csrf = {"X-CSRF-Token": right.json()["csrf_token"]}
+    for _ in range(operators.LOCK_AFTER - 1):  # OTP 4번 틀려도 아직 안 잠김
+        assert client.post("/auth/admin/otp", json={"code": "000000"}, headers=csrf).status_code == 401
+    with db() as conn:
+        last = conn.execute("SELECT totp_last_step FROM operator_credentials").fetchone()["totp_last_step"]
+    done = client.post("/auth/admin/otp", json={"code": operators.totp_code(secret, last + 1)}, headers=csrf)
+    assert done.json()["stage"] == "ACTIVE"
+    with db() as conn:
+        counts = conn.execute("SELECT failed_attempts, otp_failed_attempts FROM operator_credentials").fetchone()
+    assert counts == {"failed_attempts": 0, "otp_failed_attempts": 0}  # 모두 맞히면 둘 다 0
+
+
+def test_enrolled_otp_secret_is_never_shown_again_and_pending_logout_ends_the_stage(client, db):
+    make_operator(db, "superadmin", password=STRONG, must_change=False)
+    other = TestClient(api.app, follow_redirects=False)
+    mine = login(client, "superadmin", STRONG)
+    login(other, "superadmin", STRONG)  # 같은 비밀번호로 다른 곳에서도 등록 단계
+    csrf = {"X-CSRF-Token": mine.json()["csrf_token"]}
+    secret = client.get("/auth/admin/otp/setup").json()["secret"]
+    assert client.post("/auth/admin/otp/setup", json={"code": otp_now(secret)}, headers=csrf).json()["stage"] == "ACTIVE"
+    leaked = other.get("/auth/admin/otp/setup")
+    assert leaked.status_code == 409 and "secret" not in leaked.json()  # 등록된 키는 다른 단계 세션에 안 보임
+
+    # 처음부터 다시: 단계 세션의 CSRF로 로그아웃하면 서버에서도 끝난다
+    third = TestClient(api.app, follow_redirects=False)
+    pending = login(third, "superadmin", STRONG)
+    assert third.post("/auth/logout", headers={"X-CSRF-Token": pending.json()["csrf_token"]}).status_code == 204
+    assert third.get("/auth/admin/state").json()["stage"] is None
+    with db() as conn:
+        stages = [r["stage"] for r in conn.execute("SELECT stage FROM operator_sessions")]
+    assert sorted(stages) == ["ACTIVE", "OTP_SETUP"]  # 내 ACTIVE와 other의 단계 세션만 남음 (third는 끝남)
 
 
 def test_idle_timeout_and_disabled_account(client, db):
@@ -202,7 +288,8 @@ def test_temp_password_expiry_and_reset(client, db):
     assert login(other, "prof-lee", created["temp_password"]).json()["error"] == "temp_password_expired"
     reset = client.post(f"/api/admin/operators/{uid}/reset-password", headers=csrf).json()["temp_password"]
     assert login(other, "prof-lee", reset).json()["stage"] == "PASSWORD_CHANGE"
-    assert client.post(f"/api/admin/operators/{uid}/reset-otp", headers=csrf).status_code == 204
+    otp_reset = client.post(f"/api/admin/operators/{uid}/reset-otp", headers=csrf)
+    assert otp_reset.status_code == 200 and otp_reset.json()["temp_password"]  # OTP 초기화는 비밀번호도 새로
     assert client.patch(f"/api/admin/operators/{uid}", json={"disabled": True}, headers=csrf).json()["item"]["disabled"]
     assert other.get("/auth/admin/state").json()["stage"] is None  # 비활성화하면 세션도 끝
 

@@ -832,8 +832,9 @@ paths:
       x-stage: P1
       summary: 운영자 ID 로그인 1단계 (ID/PW). 다음 단계와 그 단계의 CSRF 토큰, admin_session 쿠키를 준다
       description: |
-        ID가 있는지 알 수 없게 오류는 401 `invalid_credentials` 하나다. 연속 5번 실패(비밀번호·OTP 합산)면 15분 잠금(423 `locked`,
-        비밀번호가 맞을 때만 알려 줌), 한 IP에서 15분에 20번 실패하면 429. 임시 비밀번호가 만료되면 401 `temp_password_expired`.
+        실패는 이유(없는 ID, 틀린 비밀번호, 잠김, 비활성)와 상관없이 401 `invalid_credentials` 하나다. 비밀번호를 연속 5번 틀리면
+        15분 잠금 (잠긴 동안에도 같은 401, 진짜 비밀번호와 비교하지 않음). OTP 실패는 따로 세며 비밀번호가 맞아도 줄지 않는다.
+        한 IP(CloudFront-Viewer-Address, IPv6는 /64)에서 15분에 20번 넘게 시도하면 429. 임시 비밀번호가 만료되면 401 `temp_password_expired`.
         다음 단계: PASSWORD_CHANGE(임시 비밀번호) → OTP_SETUP(처음) 또는 OTP → ACTIVE. 단계 세션은 15분, 다른 API에는 못 쓴다.
       requestBody:
         required: true
@@ -857,7 +858,6 @@ paths:
                   stage: { type: string, enum: [PASSWORD_CHANGE, OTP_SETUP, OTP] }
                   csrf_token: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "423": { description: 잠김, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { description: IP 시도 제한, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 
   /auth/admin/state:
@@ -901,12 +901,13 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "423": { description: 잠김, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 
   /auth/admin/otp/setup:
     get:
       tags: [auth]
       x-stage: P1
-      summary: OTP 등록용 비밀키와 otpauth 주소 (OTP_SETUP 단계). 등록을 끝낼 때까지 같은 키
+      summary: OTP 등록용 비밀키와 otpauth 주소 (OTP_SETUP 단계). 이 로그인 동안 같은 키, 등록이 끝나면 다시 주지 않는다 (409)
       responses:
         "200":
           description: 비밀키
@@ -919,6 +920,7 @@ paths:
                   secret: { type: string }
                   otpauth_uri: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { description: 이미 등록됐거나 상태가 바뀜 (다시 로그인), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     post:
       tags: [auth]
       x-stage: P1
@@ -1057,13 +1059,13 @@ paths:
     post:
       tags: [admin]
       x-stage: P1
-      summary: OTP 초기화 (최고관리자). 다음 로그인 때 다시 등록, 세션 끝
+      summary: OTP 초기화 (최고관리자). 임시 비밀번호도 새로 발급(이 응답에서만), 세션 끝. 다음 로그인 때 비밀번호 변경 후 OTP 다시 등록
       security: [{ session: [] }]
       parameters:
         - { name: user_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
         - { $ref: "#/components/parameters/Csrf" }
       responses:
-        "204": { description: 초기화함 }
+        "200": { description: 임시 비밀번호 (한 번만), content: { application/json: { schema: { type: object, properties: { temp_password: { type: string } } } } } }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
