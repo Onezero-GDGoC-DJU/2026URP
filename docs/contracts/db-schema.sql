@@ -152,3 +152,13 @@ CREATE TABLE user_repos (
     PRIMARY KEY (user_id, repo_id)
 );
 CREATE INDEX user_repos_repo_id_idx ON user_repos (repo_id);
+
+-- 회원가입 정보 (11/4, 참여자가 처음 로그인할 때 입력해야 가입이 끝난다). 개인정보:
+-- 운영자·교수 화면(관리자 API)에서만 보이고 공개 화면, 공개 JSON, 로그에는 쓰지 않는다.
+--   - student_id: 숫자 6~12자리, 한 학번은 한 계정만 (UNIQUE, NULL은 여러 개 가능)
+--   - registered_at: 가입 정보를 처음 저장한 시각
+ALTER TABLE users ADD COLUMN name text NULL;
+ALTER TABLE users ADD COLUMN student_id text NULL;
+ALTER TABLE users ADD COLUMN department text NULL;
+ALTER TABLE users ADD COLUMN registered_at timestamptz NULL;
+ALTER TABLE users ADD CONSTRAINT users_student_id_key UNIQUE (student_id);

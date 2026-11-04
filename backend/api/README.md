@@ -46,6 +46,8 @@ IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080
 | `GET/POST /api/admin/programs`, `PATCH /api/admin/programs/{id}` | 사업·프로그램 목록(ADMIN·PROFESSOR), 추가·수정(ADMIN, CSRF). 같은 연도·사업명·프로그램명은 409 |
 | `PATCH /api/admin/repos/{repo_id}` | 저장소를 프로그램에 지정 `{"program_id": 3}` 또는 해제 `null` (ADMIN, CSRF). `/api/admin/repos?program_id=`로 거름 |
 | `GET /api/programs` | 모집 중인 프로그램 (로그인한 사용자) |
+| `POST /api/me/profile` | 회원가입 정보(이름·학번·학과, 동의) 저장 (CSRF). 학생은 이걸 넣어야 가입이 끝나고 내 저장소를 쓸 수 있다. 학번 중복은 409 |
+| `GET /api/admin/users` | 가입한 사용자와 회원가입 정보 (ADMIN·PROFESSOR, 세션만). 개인정보라 로그·감사 기록·공개 화면에는 쓰지 않는다 |
 | `POST /api/me/consent` | 수집·공개 범위 안내 동의 (CSRF). 학생은 동의해야 내 저장소를 바꿀 수 있다 |
 | `GET /api/my/repos`, `PATCH /api/my/repos/{repo_id}` | 내 저장소 목록·통계, 모집 중인 프로그램 지정 (CSRF). 로그인할 때 GitHub에서 확인한 접근 가능 저장소(user_repos)만 |
 | `GET /api/admin/audit` | 감사 기록 최근 200건 (ADMIN). 프로그램 추가·수정, 저장소 지정이 남는다 |

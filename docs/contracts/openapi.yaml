@@ -160,8 +160,46 @@ paths:
                           properties:
                             my_role: { $ref: "#/components/schemas/TeamRole" }
                   csrf_token: { type: string }
-                  consent_required: { type: boolean, description: "수집/공개 범위 안내 동의 전이면 true" }
+                  consent_required: { type: boolean, description: "STUDENT가 수집/공개 범위 안내 동의 전이면 true" }
+                  profile:
+                    type: object
+                    description: 내 회원가입 정보 (본인 것만)
+                    required: [name, student_id, department]
+                    properties:
+                      name: { type: [string, "null"] }
+                      student_id: { type: [string, "null"] }
+                      department: { type: [string, "null"] }
+                  profile_required: { type: boolean, description: "STUDENT가 이름·학번·학과를 아직 안 넣었으면 true (넣어야 가입이 끝남)" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/me/profile:
+    post:
+      tags: [auth]
+      x-stage: P1
+      summary: 회원가입 정보 저장 (처음 가입 또는 수정). STUDENT는 동의 전이면 consent true가 필요. audit_logs PROFILE_SET
+      description: |
+        이름·학번·학과는 개인정보다. 운영자·교수 화면에서만 보이고 로그·감사 기록·공개 통계에는 쓰지 않는다.
+        학번이 이미 다른 계정에 있으면 409 `duplicate_student_id`. 동의 없이 가입하면 400 `consent_required`.
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Csrf" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, student_id, department]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 50, description: 앞뒤 공백은 지운다 }
+                student_id: { type: string, pattern: "^[0-9]{6,12}$" }
+                department: { type: string, minLength: 1, maxLength: 50 }
+                consent: { type: boolean, default: false, description: 데이터 수집 및 공개 안내 동의 }
+      responses:
+        "204": { description: 저장됨 }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: 이미 가입된 학번, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 
   /api/teams:
     post:
@@ -569,9 +607,10 @@ paths:
                           allOf:
                             - { $ref: "#/components/schemas/Counts" }
                             - type: object
-                              required: [login, last_activity_at]
+                              required: [login, name, last_activity_at]
                               properties:
                                 login: { type: string, description: "actor_login. actor_login이 없는 활동은 `(GitHub 계정 미연결)` 한 행으로 묶는다" }
+                                name: { type: [string, "null"], description: "그 GitHub 계정으로 가입한 사람의 이름 (가입 전이면 null)" }
                                 last_activity_at: { type: string, format: date-time }
                       recent:
                         type: array
@@ -747,6 +786,38 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/admin/users:
+    get:
+      tags: [admin]
+      x-stage: P1
+      summary: 가입한 사용자와 회원가입 정보 (ADMIN, PROFESSOR. 개인정보라 관리자 토큰으로는 못 봄)
+      security: [{ session: [] }]
+      responses:
+        "200":
+          description: 목록 (가입한 순서의 역순, 가입 정보 없는 계정은 뒤)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, login, name, student_id, department, role, registered_at, repos]
+                      properties:
+                        id: { type: integer, format: int64 }
+                        login: { type: string }
+                        name: { type: [string, "null"] }
+                        student_id: { type: [string, "null"] }
+                        department: { type: [string, "null"] }
+                        role: { type: string, enum: [ADMIN, PROFESSOR, STUDENT] }
+                        registered_at: { type: [string, "null"], format: date-time }
+                        repos: { type: integer, description: GitHub에서 접근할 수 있는 수집 중 저장소 수 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/admin/programs:
     get:

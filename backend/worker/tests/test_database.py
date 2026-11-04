@@ -55,7 +55,7 @@ def send(processor, name, delivery=None, payload=None, event=None):
 def test_migrations_can_restart_and_match_contract(database):
     with database() as conn:
         migrate(conn)
-        assert conn.execute('SELECT count(*) FROM worker_schema_migrations').fetchone() == (5,)
+        assert conn.execute('SELECT count(*) FROM worker_schema_migrations').fetchone() == (6,)
         actual = conn.execute('''SELECT table_name, column_name, data_type, is_nullable
             FROM information_schema.columns WHERE table_schema = current_schema()
             AND table_name <> 'worker_schema_migrations'

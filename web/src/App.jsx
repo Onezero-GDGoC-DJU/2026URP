@@ -79,6 +79,7 @@ const MENUS = {
   ],
   ADMIN: [
     ['/admin', '전체 repo 통계'],
+    ['/admin/users', '참여자'],
     ['/admin/programs', '사업·프로그램 관리'],
     ['/admin/approvals', '팀 승인'],
     ['/admin/banners', '배너 관리'],
@@ -87,6 +88,7 @@ const MENUS = {
   // 교수: 통계 열람만 (API STATS_ROLES와 같음)
   PROFESSOR: [
     ['/admin', '전체 repo 통계'],
+    ['/admin/users', '참여자'],
     ['/guide/install', '설치 가이드'],
   ],
 }
@@ -271,6 +273,15 @@ export default function App() {
   const [programs, setPrograms] = useState([])
   // 내 저장소 (GET /api/my/repos). null = 아직 안 불러옴
   const [myRepos, setMyRepos] = useState(null)
+  // 회원가입 입력 (이름·학번·학과 + 동의)
+  const [signupForm, setSignupForm] = useState({
+    name: '',
+    student_id: '',
+    department: '',
+    consent: false,
+  })
+  // 관리자: 참여자 목록
+  const [adminUsers, setAdminUsers] = useState([])
   const [installations, setInstallations] = useState([])
   const [installRepos, setInstallRepos] = useState([])
 
@@ -462,13 +473,23 @@ export default function App() {
     setPrograms(getItems(open))
   }
 
-  async function giveConsent() {
+  async function submitSignup() {
     setBusy(true)
     setError('')
 
     try {
-      await api('/api/me/consent', { method: 'POST', csrf })
+      await api('/api/me/profile', {
+        method: 'POST',
+        csrf,
+        body: {
+          name: signupForm.name,
+          student_id: signupForm.student_id,
+          department: signupForm.department,
+          consent: signupForm.consent,
+        },
+      })
       await refreshSession()
+      setMessage('가입이 끝났습니다.')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -485,6 +506,7 @@ export default function App() {
     const endpoints = [
       ['/api/admin/overview', setOverview],
       ['/api/admin/programs', setAdminPrograms],
+      ['/api/admin/users', setAdminUsers],
       ...(currentRole === 'ADMIN'
         ? [
             ['/api/admin/teams', setAdminTeams],
@@ -692,6 +714,7 @@ export default function App() {
       path !== '/my/repos' ||
       !session?.user ||
       session.consent_required ||
+      session.profile_required ||
       isPreview
     ) {
       return
@@ -2033,7 +2056,7 @@ export default function App() {
             <DataTable
               headers={['GitHub', 'Commit', 'PR', 'Issue', '최근 활동']}
               rows={(detail.by_actor || []).map((actor) => [
-                actor.login,
+                actor.name ? `${actor.login} (${actor.name})` : actor.login,
                 actor.commits,
                 actor.prs,
                 actor.issues,
@@ -2712,8 +2735,12 @@ export default function App() {
     )
   }
 
-  function renderConsent() {
+  function renderSignup() {
     const sections = [
+      [
+        '회원가입 정보',
+        '이름·학번·학과는 운영자와 교수만 볼 수 있고, 공개 화면과 공개 통계에는 나오지 않습니다. 한 학번은 한 GitHub 계정으로만 가입할 수 있습니다.',
+      ],
       [
         '수집 항목',
         '커밋·PR·이슈, 기여자와 활동 시각 등의 정보가 수집될 수 있습니다.',
@@ -2734,31 +2761,118 @@ export default function App() {
 
     return (
       <>
-        <h1 className="page-title">
-          데이터 수집 및 공개 안내
-        </h1>
+        <h1 className="page-title">회원가입</h1>
+
+        <Panel
+          title="가입 정보 입력"
+          description={`GitHub 계정 ${session?.user?.login || ''}으로 가입합니다. 아래 정보를 넣어야 가입이 끝납니다.`}
+        >
+          <form
+            className="form-grid"
+            onSubmit={(event) => {
+              event.preventDefault()
+              submitSignup()
+            }}
+          >
+            <label>
+              이름
+              <input
+                required
+                maxLength={50}
+                autoComplete="name"
+                value={signupForm.name}
+                onChange={(event) =>
+                  setSignupForm({ ...signupForm, name: event.target.value })
+                }
+              />
+            </label>
+
+            <label>
+              학번
+              <input
+                required
+                inputMode="numeric"
+                pattern="[0-9]{6,12}"
+                title="숫자 6~12자리"
+                value={signupForm.student_id}
+                onChange={(event) =>
+                  setSignupForm({ ...signupForm, student_id: event.target.value.trim() })
+                }
+              />
+            </label>
+
+            <label>
+              학과
+              <input
+                required
+                maxLength={50}
+                value={signupForm.department}
+                onChange={(event) =>
+                  setSignupForm({ ...signupForm, department: event.target.value })
+                }
+              />
+            </label>
+
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                required={Boolean(session?.consent_required)}
+                checked={signupForm.consent}
+                onChange={(event) =>
+                  setSignupForm({ ...signupForm, consent: event.target.checked })
+                }
+              />
+              아래 데이터 수집 및 공개 안내에 동의합니다
+            </label>
+
+            <div className="button-group">
+              <button className="primary-button" disabled={busy}>
+                가입 완료
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={logout}
+              >
+                취소하고 로그아웃
+              </button>
+            </div>
+          </form>
+        </Panel>
+
+        <h2 className="detail-heading">데이터 수집 및 공개 안내</h2>
 
         {sections.map(([title, content]) => (
           <Panel title={title} key={title}>
             <p>{content}</p>
           </Panel>
         ))}
+      </>
+    )
+  }
 
-        <div className="button-group">
-          <button
-            className="primary-button"
-            disabled={busy}
-            onClick={giveConsent}
-          >
-            동의하고 계속
-          </button>
-          <button
-            className="secondary-button"
-            onClick={logout}
-          >
-            동의하지 않고 로그아웃
-          </button>
-        </div>
+  function renderAdminUsers() {
+    return (
+      <>
+        <h1 className="page-title">참여자</h1>
+
+        <Panel
+          title="가입한 사용자"
+          description="회원가입 정보는 운영자와 교수만 볼 수 있습니다. 내 저장소는 그 사용자가 GitHub에서 접근할 수 있는, 수집 중인 저장소 수입니다."
+        >
+          <DataTable
+            headers={['GitHub', '이름', '학번', '학과', '역할', '내 저장소', '가입']}
+            rows={adminUsers.map((user) => [
+              user.login,
+              user.name || '-',
+              user.student_id || '-',
+              user.department || '-',
+              user.role,
+              user.repos ?? 0,
+              user.registered_at ? formatDate(user.registered_at) : '가입 정보 없음',
+            ])}
+          />
+        </Panel>
       </>
     )
   }
@@ -2883,8 +2997,8 @@ export default function App() {
       ADMIN_ENTRY,
     ].includes(path)
 
-    if (session?.consent_required && !publicPage) {
-      return renderConsent()
+    if ((session?.profile_required || session?.consent_required) && !publicPage) {
+      return renderSignup()
     }
 
     if (path === '/') return renderHome()
@@ -2911,7 +3025,7 @@ export default function App() {
       /^\/projects\/\d+$/.test(path)
 
     const allowed =
-      path === '/admin'
+      path === '/admin' || path === '/admin/users'
         ? STATS_ROLES.includes(role)
         : role === 'ADMIN'
 
@@ -2957,6 +3071,8 @@ export default function App() {
     }
 
     if (path === '/admin') return renderAdminHome()
+
+    if (path === '/admin/users') return renderAdminUsers()
 
     if (path === '/admin/programs') {
       return renderPrograms()
