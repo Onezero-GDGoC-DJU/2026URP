@@ -38,7 +38,10 @@ def session_secret():
 def github_client():
     client_id = os.environ.get("GITHUB_CLIENT_ID", "")
     client_secret = os.environ.get("GITHUB_CLIENT_SECRET", "")
-    return (client_id, client_secret) if client_id and client_secret else None
+    # SSM 초기값 CHANGE_ME는 "아직 안 넣음" (runtime.md: 비어 있으면 GitHub 연동 비활성)
+    if not client_id or client_secret in ("", "CHANGE_ME"):
+        return None
+    return client_id, client_secret
 
 
 def public_base_url():

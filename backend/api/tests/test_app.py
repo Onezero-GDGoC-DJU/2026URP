@@ -210,3 +210,9 @@ def test_admin_overview_with_admin_token(client, monkeypatch):
 def test_admin_repo_detail_not_found(client, monkeypatch):
     use_db(monkeypatch, FakeConn([], []))
     assert client.get("/api/admin/repos/999", headers=ADMIN).status_code == 404
+
+
+def test_login_disabled_while_client_secret_is_placeholder(client, monkeypatch):
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "CHANGE_ME")
+    assert client.get("/auth/github/login").json()["error"] == "github_disabled"
