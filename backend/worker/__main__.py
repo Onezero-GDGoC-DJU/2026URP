@@ -6,6 +6,7 @@ import boto3
 import psycopg
 from botocore.config import Config
 
+from . import backfill
 from .config import Settings
 from .db import connect, migrate
 from .events import EventProcessor
@@ -43,12 +44,21 @@ def main():
         worker = Worker(session.client('sqs', config=config), session.client('s3', config=config),
                         settings.queue_url, settings.raw_bucket,
                         EventProcessor(lambda: connect(settings), github))
-        emit('worker_started', version=os.environ.get('APP_VERSION', 'unknown'))
+        emit('worker_started', version=os.environ.get('APP_VERSION', 'unknown'),
+             backfill='disabled' if github is None else (settings.backfill_days or 'all'))
         while True:
             try:
-                worker.poll()
+                handled = worker.poll()
             except Exception as error:
                 emit('poll_failed', error_type=type(error).__name__)
+                retry.wait(3)
+                continue
+            if handled:
+                continue  # webhook이 들어오는 동안은 그것부터 (과거 기록은 큐가 빌 때)
+            try:
+                backfill.run_once(lambda: connect(settings), github, settings.backfill_days)
+            except Exception as error:
+                emit('backfill_error', error_type=type(error).__name__)
                 retry.wait(3)
     except ShutdownRequested:
         emit('worker_stopped')

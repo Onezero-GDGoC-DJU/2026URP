@@ -58,3 +58,31 @@ def test_valid_rsa_file_enables_github(tmp_path, key):
     path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                        serialization.NoEncryption()))
     assert isinstance(GitHubApp.from_file('123', str(path)), GitHubApp)
+
+
+def test_installation_token_is_cached_and_get_uses_it(key):
+    batches = [{'token': 'installation-secret'}, [{'sha': 'a'}], [{'sha': 'b'}]]
+    opener = Mock(side_effect=[io.BytesIO(json.dumps(body).encode()) for body in batches])
+    github = app(key, opener)
+    assert github.get('/repos/o/r/commits?page=1', github.installation_token(42)) == [{'sha': 'a'}]
+    assert github.get('/repos/o/r/commits?page=2', github.installation_token(42)) == [{'sha': 'b'}]
+    requests = [call.args[0] for call in opener.call_args_list]
+    assert [r.method for r in requests] == ['POST', 'GET', 'GET']  # 토큰은 한 번만 만든다
+    assert requests[1].full_url == 'https://api.github.com/repos/o/r/commits?page=1'
+    assert requests[2].get_header('Authorization') == 'Bearer installation-secret'
+    assert 'eclipes' not in requests[1].get_header('User-agent')
+
+
+def test_http_status_is_kept_but_not_the_body(key):
+    opener = Mock(side_effect=HTTPError('https://api.github.com', 404, 'private user@example.com', {}, None))
+    with pytest.raises(GitHubError, match='^GitHub request failed$') as error:
+        app(key, opener).get('/repos/o/r/commits', 'token')
+    assert error.value.status == 404 and 'user@example.com' not in str(error.value)
+
+
+def test_connection_dropped_mid_response_is_a_github_error(key):
+    import http.client
+    opener = Mock(side_effect=http.client.RemoteDisconnected('closed'))
+    with pytest.raises(GitHubError) as error:
+        app(key, opener).get('/repos/o/r/commits', 'token')
+    assert error.value.status is None

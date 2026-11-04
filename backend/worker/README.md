@@ -82,7 +82,13 @@ python -m pytest -v backend/worker/tests
   - fixture: `push`, `pull_request.opened/closed`, `issues.opened/closed` (`./sgd send push`). 이메일과 여러 줄 커밋 메시지가 일부러 들어 있다
   - 완료 기준: `tests/e2e/test_activities_p0.py`가 skip에서 통과로 바뀐다. 워커가 push를 `IGNORED`로 기록하는 동안(M1)은 skip
   - LINKED가 아닌 repo의 이벤트는 저장하지 않는다 (수신부 e2e가 미등록 repo의 push를 보낸다)
-- P1: backfill/reconcile (T10), 공개 스냅샷 `WEB_BUCKET`의 `data/public/{summary,weekly,teams}.json` (업로드 전에 스키마 검증, T8)
+- P1 backfill (11/4 앞당김, `backfill.py`, `V3__backfill_jobs.sql`): App 설치 전 과거 활동을 가져온다
+  - repo가 LINKED가 되면(이 기능 전부터 있던 repo 포함) `backfill_jobs`에 작업이 생기고, 큐가 비었을 때 15초씩 처리한다
+  - GitHub API로 커밋(기본 브랜치 + 다른 브랜치 최대 30개), PR, 이슈를 읽어 webhook과 같은 규칙(`activities.upsert`)으로 저장. 이메일·작성자 이름·본문은 저장하지 않는다
+  - 기간 `BACKFILL_DAYS` (기본 0 = 전체 기록), 목록 하나당 최대 3,000건. App 키(`github-app-key`)가 없으면 꺼진다
+  - '전체 저장소(all)'로 설치한 경우는 가져오지 않는다 (설치 이후 활동만 수집). 나중에 팀 저장소만 고르도록 바꾸면 그때 가져온다
+  - 실패하면 10분×시도 횟수 뒤 다시, 5번째면 FAILED. 저장소·설치가 없으면(404) 바로 FAILED. 로그: `backfill_finished`, `backfill_failed`, `backfill_skipped`
+- P1: reconcile (T10), 공개 스냅샷 `WEB_BUCKET`의 `data/public/{summary,weekly,teams}.json` (업로드 전에 스키마 검증, T8)
 - P1: 관리자 파이프라인 화면용 큐/DLQ 수치를 DB에 기록 (api는 AWS에 접근 못 함, [결정 0002](../../docs/decisions/0002-container-credentials.md))
 
 ## AWS 권한 (EC2 역할, 명세 9장)

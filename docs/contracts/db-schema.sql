@@ -105,3 +105,24 @@ CREATE TABLE audit_logs (
     target        text        NOT NULL,                            -- 예: team:12, project:3
     at            timestamptz NOT NULL DEFAULT now()
 );
+
+-- ============================================================================ P1 (11/26, backfill은 11/4 앞당김)
+
+-- repo별 과거 활동 가져오기 작업 (worker만 읽고 쓴다). repo가 LINKED가 되면 PENDING으로 생기고,
+-- worker가 GitHub API로 커밋(모든 브랜치)·PR·이슈를 읽어 activities에 upsert한 뒤 DONE이 된다.
+--   - since: 이 시각 이후만 가져옴. NULL이면 전체 기록 (BACKFILL_DAYS 미설정)
+--   - SKIPPED: repo가 LINKED가 아니거나 '전체 저장소(all)'로 설치된 경우 (과거 기록은 가져오지 않음)
+--   - FAILED: 저장소/설치가 없음(404 등)이거나 다시 시도해도 실패
+--   - last_error: 원인 코드만 (http_404, network 등). GitHub 응답 본문은 저장하지 않는다
+CREATE TABLE backfill_jobs (
+    repo_id         bigint      PRIMARY KEY REFERENCES repos (repo_id) ON DELETE CASCADE,
+    status          text        NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DONE', 'SKIPPED', 'FAILED')),
+    since           timestamptz NULL,
+    attempts        integer     NOT NULL DEFAULT 0,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    items           integer     NULL,
+    last_error      text        NULL,
+    requested_at    timestamptz NOT NULL DEFAULT now(),
+    finished_at     timestamptz NULL
+);
+CREATE INDEX backfill_jobs_due_idx ON backfill_jobs (next_attempt_at) WHERE status = 'PENDING';

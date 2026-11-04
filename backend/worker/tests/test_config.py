@@ -25,3 +25,15 @@ def test_missing_configuration_error_never_includes_values(monkeypatch):
     with pytest.raises(ValueError, match='DB_HOST') as error:
         Settings.from_env()
     assert 'secret-value' not in str(error.value)
+
+
+@pytest.mark.parametrize('value, expected', [(None, 0), ('', 0), ('90', 90), ('0', 0), ('abc', 0), ('99999', 0)])
+def test_backfill_days_defaults_to_full_history(monkeypatch, value, expected):
+    for name in ('DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_SSLMODE',
+                 'QUEUE_URL', 'RAW_BUCKET', 'AWS_REGION'):
+        monkeypatch.setenv(name, 'x')
+    if value is None:
+        monkeypatch.delenv('BACKFILL_DAYS', raising=False)
+    else:
+        monkeypatch.setenv('BACKFILL_DAYS', value)
+    assert Settings.from_env().backfill_days == expected
