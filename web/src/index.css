@@ -59,12 +59,11 @@ body {
 
 .guide-page .guide-step {
   display: grid;
-  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.5fr);
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
 
-  gap: 36px;
+  gap: 20px;
   width: 100%;
-  min-height: 330px;
 
   padding: 30px;
   margin: 0 0 24px;
@@ -111,8 +110,8 @@ body {
 }
 
 .guide-page .guide-step p {
-  color: #657c98;
-  font-size: 15px;
+  color: #42536b;
+  font-size: 17px;
   line-height: 1.9;
   margin: 0 0 18px;
   word-break: keep-all;
@@ -125,11 +124,12 @@ body {
 .guide-page .guide-image,
 .guide-page .guide-image-placeholder {
   display: block;
-  width: 100%;
+  width: auto;
+  max-width: 100%;
   min-width: 0;
-  height: 360px;
+  height: auto;
 
-  padding: 12px;
+  padding: 0;
   margin: 0 auto;
 
   background: #f4f7fc;
@@ -143,6 +143,8 @@ body {
 /* 이미지가 없는 경우 */
 
 .guide-page .guide-image-placeholder {
+  width: 100%;
+  height: 240px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -164,50 +166,6 @@ body {
 }
 
 /* ========================================
-   STEP 1
-   세로로 긴 로그인 화면
-======================================== */
-
-.guide-page .guide-step:nth-of-type(1) .guide-image {
-  height: 400px;
-  padding: 16px;
-  object-fit: contain;
-}
-
-/* ========================================
-   STEP 2
-   가로로 긴 팀·프로젝트 화면
-======================================== */
-
-.guide-page .guide-step:nth-of-type(2) .guide-image {
-  height: 330px;
-  padding: 8px;
-  object-fit: contain;
-}
-
-/* ========================================
-   STEP 3
-   세로로 긴 GitHub App 설치 화면
-======================================== */
-
-.guide-page .guide-step:nth-of-type(3) .guide-image {
-  height: 480px;
-  padding: 12px;
-  object-fit: contain;
-}
-
-/* ========================================
-   STEP 4
-   가로로 긴 저장소 선택 화면
-======================================== */
-
-.guide-page .guide-step:nth-of-type(4) .guide-image {
-  height: 300px;
-  padding: 8px;
-  object-fit: contain;
-}
-
-/* ========================================
    설치 버튼
 ======================================== */
 
@@ -224,7 +182,7 @@ body {
   border: 1px solid #245db7;
   border-radius: 9px;
 
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 800;
   text-decoration: none;
 
@@ -255,8 +213,6 @@ body {
   }
 
   .guide-page .guide-step {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
-    gap: 20px;
     padding: 24px;
   }
 
@@ -264,12 +220,6 @@ body {
     font-size: 21px;
   }
 
-  .guide-page .guide-step:nth-of-type(1) .guide-image,
-  .guide-page .guide-step:nth-of-type(2) .guide-image,
-  .guide-page .guide-step:nth-of-type(3) .guide-image,
-  .guide-page .guide-step:nth-of-type(4) .guide-image {
-    height: 320px;
-  }
 }
 
 /* ========================================
@@ -308,14 +258,6 @@ body {
     line-height: 1.8;
   }
 
-  .guide-page .guide-step:nth-of-type(1) .guide-image,
-  .guide-page .guide-step:nth-of-type(2) .guide-image,
-  .guide-page .guide-step:nth-of-type(3) .guide-image,
-  .guide-page .guide-step:nth-of-type(4) .guide-image {
-    width: 100%;
-    height: 280px;
-    padding: 8px;
-  }
 
   .guide-page .guide-image-placeholder {
     height: 260px;

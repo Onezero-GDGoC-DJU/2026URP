@@ -9,6 +9,9 @@ import {
 } from './api'
 import './App.css'
 
+// 설치 가이드는 App 소개 페이지(Install 버튼)부터 안내한다
+const APP_PAGE_URL = INSTALL_URL.replace(/\/installations\/new$/, '')
+
 const DEFAULT_BANNER = {
   id: 'install-guide',
   title: 'GitHub App 설치 가이드',
@@ -25,28 +28,41 @@ const BANNER_FILES = Object.keys(
 
 const GUIDE_STEPS = [
   {
-    title: 'GitHub 로그인',
+    title: 'GitHub App 페이지에서 Install 누르기',
     description:
-      'GitHub 계정으로 로그인합니다.',
-    image: '/guide/step1-login.png',
+      '아래 "GitHub App 설치하러 가기" 버튼을 누르면 GitHub의 student-github-dashboard 페이지가 열립니다. 오른쪽 위의 초록색 Install 버튼을 누릅니다. GitHub에 로그인되어 있지 않으면 먼저 로그인 화면이 나옵니다.',
+    image: '/guide/install-1-app.png',
+    install: true,
   },
   {
-    title: '팀과 프로젝트 만들기',
+    title: '팀 저장소가 있는 계정 고르기',
     description:
-      '팀을 만든 뒤 사업·프로그램을 선택하여 프로젝트를 등록합니다.',
-    image: '/guide/step2-project.png',
+      '팀 저장소가 내 개인 계정에 있으면 내 계정을, 조직(Organization)에 있으면 그 조직을 고릅니다. 저장소 주소 github.com/<여기>/저장소이름 의 <여기> 부분이 고를 계정입니다.',
+    image: '/guide/install-2-account.png',
   },
   {
-    title: 'GitHub App 설치',
+    title: '팀 저장소만 선택하기',
     description:
-      '설치할 GitHub 계정과 저장소 접근 범위를 선택합니다.',
+      'Only select repositories를 고르고 Select repositories를 누릅니다. 검색창에 팀 저장소 이름을 입력하고 목록에서 클릭합니다. All repositories를 고르면 팀 프로젝트가 아닌 저장소까지 수집되므로 고르지 않습니다.',
+    image: '/guide/install-3-repos.png',
+  },
+  {
+    title: '확인하고 Install 누르기',
+    description:
+      '선택한 저장소가 팀 저장소가 맞는지 확인하고 Install을 누릅니다. 권한은 코드·이슈·PR 읽기 전용입니다. 커밋·PR·이슈의 제목과 시각만 저장하고 코드 내용과 이메일은 저장하지 않습니다.',
+    image: '/guide/install-4-install.png',
+  },
+  {
+    title: 'Install 대신 Request가 보이면',
+    description:
+      '조직 저장소인데 조직 Owner 권한이 없으면 Install 대신 Request 버튼이 나옵니다. Request를 누르면 조직 Owner에게 설치 요청이 가고, Owner가 승인해야 설치됩니다. 팀장이나 조직 Owner에게 승인을 부탁하세요.',
     image: '/guide/step3-install.png',
   },
   {
-    title: '저장소 등록 완료',
+    title: '설치 완료',
     description:
-      '설치 정보를 다시 조회하고 프로젝트에 사용할 저장소를 등록합니다.',
-    image: '/guide/step4-repositories.png',
+      'Install을 누르면 이 사이트의 설치 완료 화면으로 돌아옵니다. 이후 커밋·PR·이슈 활동은 자동으로 수집되며 따로 할 일은 없습니다. 저장소를 바꾸려면 GitHub Settings → Applications(조직은 조직 Settings → GitHub Apps)에서 Configure를 누릅니다.',
+    image: '/guide/install-6-done.png',
   },
 ]
 
@@ -863,9 +879,18 @@ export default function App() {
       <div className="guide-page">
         <h1>GitHub App 설치 가이드</h1>
         <p>
-          프로젝트 저장소를 연결하는 방법을
-          단계별로 안내합니다.
+          팀 저장소에 GitHub App을 설치하면 활동이
+          자동으로 수집됩니다. 이 사이트에 따로
+          로그인하거나 가입할 필요는 없습니다.
         </p>
+        <a
+          href={APP_PAGE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="primary-button guide-cta"
+        >
+          GitHub App 설치하러 가기 ↗
+        </a>
 
         {GUIDE_STEPS.map((step, index) => (
           <section
@@ -877,14 +902,14 @@ export default function App() {
               <h2>{step.title}</h2>
               <p>{step.description}</p>
 
-              {index === 2 && (
+              {step.install && (
                 <a
-                  href={INSTALL_URL}
+                  href={APP_PAGE_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="primary-button"
                 >
-                  GitHub App 설치 ↗
+                  GitHub App 설치하러 가기 ↗
                 </a>
               )}
             </div>
@@ -896,16 +921,6 @@ export default function App() {
           </section>
         ))}
 
-        <Panel title="설치가 완료됐다면">
-          <button
-            className="secondary-button"
-            onClick={() =>
-              navigate('/install/complete')
-            }
-          >
-            설치 완료 확인하기
-          </button>
-        </Panel>
       </div>
     )
   }
