@@ -9,6 +9,9 @@ import {
 } from './api'
 import './App.css'
 
+// 설치 가이드는 App 소개 페이지(Install 버튼)부터 안내한다
+const APP_PAGE_URL = INSTALL_URL.replace(/\/installations\/new$/, '')
+
 const DEFAULT_BANNER = {
   id: 'install-guide',
   title: 'GitHub App 설치 가이드',
@@ -25,28 +28,41 @@ const BANNER_FILES = Object.keys(
 
 const GUIDE_STEPS = [
   {
-    title: 'GitHub 로그인',
+    title: 'GitHub App 페이지에서 Install 누르기',
     description:
-      'GitHub 계정으로 로그인합니다.',
-    image: '/guide/step1-login.png',
+      '아래 "GitHub App 설치하러 가기" 버튼을 누르면 GitHub의 student-github-dashboard 페이지가 열립니다. 오른쪽 위의 초록색 Install 버튼을 누릅니다. GitHub에 로그인되어 있지 않으면 먼저 로그인 화면이 나옵니다.',
+    image: '/guide/install-1-app.png',
+    install: true,
   },
   {
-    title: '팀과 프로젝트 만들기',
+    title: '팀 저장소가 있는 계정 고르기',
     description:
-      '팀을 만든 뒤 사업·프로그램을 선택하여 프로젝트를 등록합니다.',
-    image: '/guide/step2-project.png',
+      '팀 저장소가 내 개인 계정에 있으면 내 계정을, 조직(Organization)에 있으면 그 조직을 고릅니다. 저장소 주소 github.com/<여기>/저장소이름 의 <여기> 부분이 고를 계정입니다.',
+    image: '/guide/install-2-account.png',
   },
   {
-    title: 'GitHub App 설치',
+    title: '팀 저장소만 선택하기',
     description:
-      '설치할 GitHub 계정과 저장소 접근 범위를 선택합니다.',
+      'Only select repositories를 고르고 Select repositories를 누릅니다. 검색창에 팀 저장소 이름을 입력하고 목록에서 클릭합니다. All repositories를 고르면 팀 프로젝트가 아닌 저장소까지 수집되므로 고르지 않습니다.',
+    image: '/guide/install-3-repos.png',
+  },
+  {
+    title: '확인하고 Install 누르기',
+    description:
+      '선택한 저장소가 팀 저장소가 맞는지 확인하고 Install을 누릅니다. 권한은 코드·이슈·PR 읽기 전용입니다. 커밋·PR·이슈의 제목과 시각만 저장하고 코드 내용과 이메일은 저장하지 않습니다.',
+    image: '/guide/install-4-install.png',
+  },
+  {
+    title: 'Install 대신 Request가 보이면',
+    description:
+      '조직 저장소인데 조직 Owner 권한이 없으면 Install 대신 Request 버튼이 나옵니다. Request를 누르면 조직 Owner에게 설치 요청이 가고, Owner가 승인해야 설치됩니다. 팀장이나 조직 Owner에게 승인을 부탁하세요.',
     image: '/guide/step3-install.png',
   },
   {
-    title: '저장소 등록 완료',
+    title: '설치 완료',
     description:
-      '설치 정보를 다시 조회하고 프로젝트에 사용할 저장소를 등록합니다.',
-    image: '/guide/step4-repositories.png',
+      'Install을 누르면 이 사이트의 설치 완료 화면으로 돌아옵니다. 이후 커밋·PR·이슈 활동은 자동으로 수집되며 따로 할 일은 없습니다. 저장소를 바꾸려면 GitHub Settings → Applications(조직은 조직 Settings → GitHub Apps)에서 Configure를 누릅니다.',
+    image: '/guide/install-6-done.png',
   },
 ]
 
@@ -92,6 +108,27 @@ function getItems(data) {
 
 function numberOf(data, key) {
   return data?.[key] ?? 0
+}
+
+function formatDate(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
+const ACTIVITY_KIND = {
+  COMMIT: 'Commit',
+  PR: 'PR',
+  ISSUE: 'Issue',
 }
 
 function Panel({ title, description, action, children }) {
@@ -223,6 +260,8 @@ export default function App() {
 
   const [overview, setOverview] = useState({})
   const [adminRepos, setAdminRepos] = useState([])
+  const [selectedAdminRepo, setSelectedAdminRepo] = useState('')
+  const [adminRepoDetail, setAdminRepoDetail] = useState(null)
   const [adminPrograms, setAdminPrograms] = useState([])
   const [adminTeams, setAdminTeams] = useState([])
   const [adminBanners, setAdminBanners] = useState([])
@@ -689,6 +728,29 @@ export default function App() {
     isPreview,
   ])
 
+  useEffect(() => {
+    if (role !== 'ADMIN' || isPreview || !selectedAdminRepo) {
+      return
+    }
+
+    let cancelled = false
+
+    api(`/api/admin/repos/${encodeURIComponent(selectedAdminRepo)}`)
+      .then((result) => {
+        if (!cancelled) setAdminRepoDetail(result)
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setAdminRepoDetail(null)
+          setError(err.message)
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [selectedAdminRepo, role, isPreview])
+
   function renderPublicTeams() {
     return (
       <Panel
@@ -817,9 +879,18 @@ export default function App() {
       <div className="guide-page">
         <h1>GitHub App 설치 가이드</h1>
         <p>
-          프로젝트 저장소를 연결하는 방법을
-          단계별로 안내합니다.
+          팀 저장소에 GitHub App을 설치하면 활동이
+          자동으로 수집됩니다. 이 사이트에 따로
+          로그인하거나 가입할 필요는 없습니다.
         </p>
+        <a
+          href={APP_PAGE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="primary-button guide-cta"
+        >
+          GitHub App 설치하러 가기 ↗
+        </a>
 
         {GUIDE_STEPS.map((step, index) => (
           <section
@@ -831,14 +902,14 @@ export default function App() {
               <h2>{step.title}</h2>
               <p>{step.description}</p>
 
-              {index === 2 && (
+              {step.install && (
                 <a
-                  href={INSTALL_URL}
+                  href={APP_PAGE_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="primary-button"
                 >
-                  GitHub App 설치 ↗
+                  GitHub App 설치하러 가기 ↗
                 </a>
               )}
             </div>
@@ -850,16 +921,6 @@ export default function App() {
           </section>
         ))}
 
-        <Panel title="설치가 완료됐다면">
-          <button
-            className="secondary-button"
-            onClick={() =>
-              navigate('/install/complete')
-            }
-          >
-            설치 완료 확인하기
-          </button>
-        </Panel>
       </div>
     )
   }
@@ -1242,6 +1303,34 @@ export default function App() {
     )
   }
 
+  function renderInstallDone() {
+    return (
+      <>
+        <h1 className="page-title">
+          GitHub App 설치 완료
+        </h1>
+
+        <Panel title="설치가 완료되었습니다.">
+          <p>
+            선택한 저장소의 커밋·PR·이슈 활동이 자동으로 수집됩니다.
+            별도로 할 일은 없습니다.
+          </p>
+          <p>
+            저장소를 추가하거나 빼려면 GitHub의 Settings →
+            Applications(조직은 조직 Settings → GitHub Apps)에서
+            student-github-dashboard의 Configure를 누릅니다.
+          </p>
+          <button
+            className="primary-button"
+            onClick={() => navigate('/')}
+          >
+            홈으로
+          </button>
+        </Panel>
+      </>
+    )
+  }
+
   function renderInstallComplete() {
     return (
       <>
@@ -1537,6 +1626,14 @@ export default function App() {
             title="Issue"
             value={totals.issues}
           />
+          <Metric
+            title="등록 저장소"
+            value={totals.repos}
+          />
+          <Metric
+            title="참여자"
+            value={totals.contributors}
+          />
         </div>
 
         <Panel
@@ -1600,24 +1697,148 @@ export default function App() {
             headers={[
               'repo',
               '프로그램',
-              '팀',
+              '팀(설치 계정)',
+              '상태',
               'Commit',
               'PR',
               'Issue',
+              '참여자',
               '최근 활동',
             ]}
             rows={adminRepos.map((repo) => [
-              repo.full_name || repo.name || '-',
+              <button
+                key="repo"
+                className="link-button"
+                onClick={() => {
+                  setAdminRepoDetail(null)
+                  setSelectedAdminRepo(String(repo.repo_id))
+                  document
+                    .getElementById('admin-repo-detail')
+                    ?.scrollIntoView({ behavior: 'smooth' })
+                }}
+              >
+                {repo.full_name || repo.name || '-'}
+              </button>,
               repo.program_name || '-',
-              repo.team_name || '-',
+              repo.team_name || repo.account_login || '-',
+              repo.status || '-',
               numberOf(repo, 'commits'),
               numberOf(repo, 'prs'),
               numberOf(repo, 'issues'),
-              repo.last_activity_at || '-',
+              numberOf(repo, 'contributors'),
+              formatDate(repo.last_activity_at),
             ])}
           />
         </Panel>
+
+        <div id="admin-repo-detail">
+          {renderAdminRepoDetail()}
+        </div>
       </>
+    )
+  }
+
+  function renderAdminRepoDetail() {
+    const detail = adminRepoDetail
+
+    return (
+      <Panel
+        title="저장소 상세"
+        description="저장소를 고르면 주간 활동, 참여자별 활동, 최근 활동을 보여줍니다."
+      >
+        <div className="form-grid">
+          <label>
+            저장소
+            <select
+              value={selectedAdminRepo}
+              onChange={(event) => {
+                setAdminRepoDetail(null)
+                setSelectedAdminRepo(event.target.value)
+              }}
+            >
+              <option value="">선택</option>
+
+              {adminRepos.map((repo) => (
+                <option
+                  key={repo.repo_id}
+                  value={repo.repo_id}
+                >
+                  {repo.full_name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        {detail && (
+          <>
+            <div className="metric-grid">
+              <Metric title="Commit" value={detail.commits} />
+              <Metric title="최근 7일 Commit" value={detail.commits_7d} />
+              <Metric
+                title="PR (병합)"
+                value={`${numberOf(detail, 'prs')} (${numberOf(detail, 'prs_merged')})`}
+              />
+              <Metric
+                title="Issue (열림)"
+                value={`${numberOf(detail, 'issues')} (${numberOf(detail, 'issues_open')})`}
+              />
+              <Metric title="참여자" value={detail.contributors} />
+            </div>
+
+            <h3 className="detail-heading">주간 활동 (최근 12주)</h3>
+            <DataTable
+              headers={['주 시작(월)', 'Commit', 'PR', 'Issue']}
+              rows={(detail.weekly || []).map((week) => [
+                week.week_start,
+                week.commits,
+                week.prs,
+                week.issues,
+              ])}
+            />
+
+            <h3 className="detail-heading">참여자별</h3>
+            <DataTable
+              headers={['GitHub', 'Commit', 'PR', 'Issue', '최근 활동']}
+              rows={(detail.by_actor || []).map((actor) => [
+                actor.login,
+                actor.commits,
+                actor.prs,
+                actor.issues,
+                formatDate(actor.last_activity_at),
+              ])}
+            />
+
+            <h3 className="detail-heading">최근 활동 (30건)</h3>
+            <DataTable
+              headers={['시각', '종류', '제목', '작성자', '상태']}
+              rows={(detail.recent || []).map((item) => {
+                const link = safeLink(item.url)
+                const label = item.title || item.ref
+
+                return [
+                  formatDate(item.occurred_at),
+                  ACTIVITY_KIND[item.kind] || item.kind,
+                  link ? (
+                    <a
+                      key="title"
+                      href={link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {label}
+                    </a>
+                  ) : (
+                    label
+                  ),
+                  item.actor_login || '-',
+                  item.state || '-',
+                ]
+              })}
+            />
+          </>
+        )}
+      </Panel>
     )
   }
 
@@ -2221,8 +2442,7 @@ export default function App() {
     const studentOnly =
       path.startsWith('/student') ||
       /^\/teams\/\d+$/.test(path) ||
-      /^\/projects\/\d+$/.test(path) ||
-      path === '/install/complete'
+      /^\/projects\/\d+$/.test(path)
 
     if (adminOnly && role !== 'ADMIN') {
       return (
@@ -2255,7 +2475,9 @@ export default function App() {
     }
 
     if (path === '/install/complete') {
-      return renderInstallComplete()
+      return role === 'STUDENT'
+        ? renderInstallComplete()
+        : renderInstallDone()
     }
 
     if (/^\/teams\/\d+$/.test(path)) {

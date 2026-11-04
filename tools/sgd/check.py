@@ -188,6 +188,10 @@ def m1(target_name, installation=None, keep=False):
             _check_db(t, db, sqs, add, iid, repo_ids, created, delivery, sent_at, installation)
         finally:
             if t.name == "aws" and not keep:
+                # P0부터 activities가 repos를 참조한다 (가짜 repo에는 보통 활동이 없지만 FK 때문에 먼저 지운다)
+                db.rows("do $$ begin if to_regclass('public.activities') is not null then "
+                        f"delete from activities where repo_id in (select repo_id from repos where installation_id = {int(iid)}); "
+                        "end if; end $$")
                 db.rows(f"delete from repos where installation_id = {int(iid)}")
                 db.rows(f"delete from installations where installation_id = {int(iid)}")
                 info(f"fixture 설치 {iid} 행 삭제 (aws, --keep이면 남김)")

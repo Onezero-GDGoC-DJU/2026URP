@@ -813,3 +813,25 @@ h3 {
     flex-wrap: wrap;
   }
 }
+
+/* 관리자 저장소 상세 (A) */
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.detail-heading {
+  margin: 24px 0 8px;
+  font-size: 1rem;
+}
+
+/* 설치 가이드 상단 설치 버튼 (A) */
+.guide-cta {
+  margin: 0 0 28px;
+}

@@ -78,6 +78,7 @@ python -m pytest -v backend/worker/tests
 ## P0/P1
 
 - P0: push/PR/issue → `activities` upsert (`UNIQUE(repo_id, kind, ref)`, 커밋 제목은 첫 줄만), T3, T5, T6
+  - 11/4 구현 (`activities.py`, `V2__p0_tables.sql`). 태그 push·브랜치 삭제는 무시, PR은 merged가 최종 상태, 늦게 온 opened는 closed/merged를 되돌리지 않음, 이슈 삭제는 행 삭제
   - fixture: `push`, `pull_request.opened/closed`, `issues.opened/closed` (`./sgd send push`). 이메일과 여러 줄 커밋 메시지가 일부러 들어 있다
   - 완료 기준: `tests/e2e/test_activities_p0.py`가 skip에서 통과로 바뀐다. 워커가 push를 `IGNORED`로 기록하는 동안(M1)은 skip
   - LINKED가 아닌 repo의 이벤트는 저장하지 않는다 (수신부 e2e가 미등록 repo의 push를 보낸다)

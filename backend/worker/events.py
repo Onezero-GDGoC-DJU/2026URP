@@ -1,3 +1,4 @@
+from . import activities
 from .log import emit
 from .message import timestamp
 
@@ -40,6 +41,8 @@ class EventProcessor:
         elif message.event == 'installation_repositories':
             if action not in ('added', 'removed'):
                 return 'IGNORED'
+        elif message.event in ('push', 'pull_request', 'issues'):
+            return activities.apply(conn, message.event, payload)
         else:
             return 'IGNORED'
 

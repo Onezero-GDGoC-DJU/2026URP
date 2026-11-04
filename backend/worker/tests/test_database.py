@@ -52,19 +52,19 @@ def send(processor, name, delivery=None, payload=None, event=None):
     return processor.process(message, payload if payload is not None else fixture(name))
 
 
-def test_migrations_can_restart_and_match_m1_contract(database):
+def test_migrations_can_restart_and_match_contract(database):
     with database() as conn:
         migrate(conn)
-        assert conn.execute('SELECT count(*) FROM worker_schema_migrations').fetchone() == (1,)
+        assert conn.execute('SELECT count(*) FROM worker_schema_migrations').fetchone() == (2,)
         actual = conn.execute('''SELECT table_name, column_name, data_type, is_nullable
             FROM information_schema.columns WHERE table_schema = current_schema()
-            AND table_name IN ('installations', 'repos', 'processed_deliveries')
+            AND table_name <> 'worker_schema_migrations'
             ORDER BY table_name, ordinal_position''').fetchall()
         with conn.transaction():
             conn.execute('CREATE SCHEMA contract_reference')
             conn.execute('SET LOCAL search_path TO contract_reference')
             contract = (ROOT / 'docs' / 'contracts' / 'db-schema.sql').read_text(encoding='utf-8')
-            conn.execute(contract.split('-- ============================================================================ P0')[0], prepare=False)
+            conn.execute(contract, prepare=False)
             expected = conn.execute('''SELECT table_name, column_name, data_type, is_nullable
                 FROM information_schema.columns WHERE table_schema = current_schema()
                 ORDER BY table_name, ordinal_position''').fetchall()
@@ -84,6 +84,8 @@ def test_created_and_concurrent_duplicate_deliveries(database):
 
 
 def test_applied_migration_is_immutable_but_line_endings_are_portable(database, tmp_path):
+    for other in MIGRATIONS.glob('V*.sql'):
+        (tmp_path / other.name).write_bytes(other.read_bytes())
     migration = tmp_path / 'V1__m1_init.sql'
     content = (MIGRATIONS / migration.name).read_text(encoding='utf-8')
     migration.write_bytes(content.replace('\n', '\r\n').encode('utf-8'))
@@ -131,13 +133,88 @@ def test_database_failure_rolls_back_claim_and_partial_rows_then_retries(databas
     assert send(processor, 'installation.created', 'retry-me') == 'PROCESSED'
 
 
-@pytest.mark.parametrize('event', ['push', 'pull_request', 'issues'])
-def test_m1_activity_events_are_ignored_without_storing_payload(database, event):
-    assert send(EventProcessor(database), event, event=event,
-                payload={'commits': [{'email': 'user@example.com', 'message': 'private contents'}]}) == 'IGNORED'
+@pytest.mark.parametrize('name', ['push', 'pull_request.opened', 'issues.opened'])
+def test_activity_events_for_unregistered_repos_are_ignored(database, name):
+    processor = EventProcessor(database)
+    assert send(processor, name) == 'IGNORED'                       # repo 행 없음
+    assert send(processor, name, payload={'commits': [{'email': 'user@example.com'}]}) == 'IGNORED'
     with database() as conn:
-        assert conn.execute('SELECT status FROM processed_deliveries').fetchone() == ('IGNORED',)
+        assert conn.execute('SELECT count(*) FROM activities').fetchone() == (0,)
         assert conn.execute('SELECT count(*) FROM repos').fetchone() == (0,)
+
+
+def activities(database, kind):
+    with database() as conn:
+        return {r[0]: r[1:] for r in conn.execute(
+            'SELECT ref, actor_github_id, actor_login, title, state, occurred_at, url FROM activities '
+            'WHERE kind = %s ORDER BY ref', (kind,)).fetchall()}
+
+
+def test_push_stores_each_commit_title_only(database):
+    processor = EventProcessor(database)
+    send(processor, 'installation.created')
+    assert send(processor, 'push') == 'PROCESSED'
+    commits = activities(database, 'COMMIT')
+    first = commits['f1e2d3c4b5a6f7e8d9c0b1a2f3e4d5c6b7a8f9e0']
+    assert first[1:3] == ('example-student', '로그인 화면 추가') and first[3] is None
+    assert first[4].isoformat() == '2026-11-03T01:00:00+00:00'
+    assert commits['a2c4e6a8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a0'][1] == 'example-teammate'
+    with database() as conn:
+        dump = ' '.join(r[0] for r in conn.execute('SELECT row_to_json(a)::text FROM activities a'))
+    assert '@' not in dump and '폼 검증' not in dump
+    assert send(processor, 'push') == 'PROCESSED'                   # 같은 내용의 새 delivery
+    assert len(activities(database, 'COMMIT')) == 2
+
+
+def test_tag_push_and_branch_delete_store_nothing(database):
+    processor = EventProcessor(database)
+    send(processor, 'installation.created')
+    tag = fixture('push')
+    tag['ref'] = 'refs/tags/v1'
+    deleted = fixture('push')
+    deleted['deleted'] = True
+    assert send(processor, 'push', payload=tag) == 'PROCESSED'
+    assert send(processor, 'push', payload=deleted) == 'PROCESSED'
+    assert activities(database, 'COMMIT') == {}
+
+
+def test_unlinked_repo_events_are_ignored(database):
+    processor = EventProcessor(database)
+    send(processor, 'installation.created')
+    send(processor, 'installation_repositories.removed')
+    removed = fixture('installation_repositories.removed')['repositories_removed'][0]['id']
+    payload = fixture('push')
+    payload['repository']['id'] = removed
+    assert send(processor, 'push', payload=payload) == 'IGNORED'
+
+
+def test_pull_request_merge_is_final_and_late_open_does_not_regress(database):
+    processor = EventProcessor(database)
+    send(processor, 'installation.created')
+    assert send(processor, 'pull_request.opened') == 'PROCESSED'
+    assert activities(database, 'PR')['7'][3] == 'open'
+    send(processor, 'pull_request.closed')
+    send(processor, 'pull_request.opened')                          # 늦게 도착한 opened
+    prs = activities(database, 'PR')
+    assert list(prs) == ['7']
+    assert prs['7'][:4] == (20000002, 'example-teammate', '로그인 화면 추가', 'merged')
+
+
+def test_issue_close_reopen_and_delete(database):
+    processor = EventProcessor(database)
+    send(processor, 'installation.created')
+    send(processor, 'issues.opened')
+    send(processor, 'issues.closed')
+    send(processor, 'issues.opened')                                # 늦게 도착한 opened
+    assert activities(database, 'ISSUE')['12'][3] == 'closed'
+    reopened = fixture('issues.opened')
+    reopened['action'] = 'reopened'
+    send(processor, 'issues', payload=reopened)
+    assert activities(database, 'ISSUE')['12'][3] == 'open'
+    deleted = fixture('issues.closed')
+    deleted['action'] = 'deleted'
+    send(processor, 'issues', payload=deleted)
+    assert activities(database, 'ISSUE') == {}
 
 
 def test_all_selection_fetches_full_repository_list(database):
@@ -167,6 +244,9 @@ def test_upsert_preserves_team_and_project_associations(database):
     processor = EventProcessor(database)
     send(processor, 'installation.created')
     with database() as conn:
+        conn.execute("INSERT INTO users(id, github_id, login) VALUES (1, 20000001, 'example-student')")
+        conn.execute("INSERT INTO teams(id, name, created_by) VALUES (77, 'team', 1)")
+        conn.execute("INSERT INTO projects(id, team_id, title, status) VALUES (88, 77, 'project', 'ACTIVE')")
         conn.execute('UPDATE installations SET team_id = 77')
         conn.execute('UPDATE repos SET project_id = 88')
     renamed = fixture('installation.created')

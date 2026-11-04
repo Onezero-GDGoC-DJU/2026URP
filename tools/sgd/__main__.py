@@ -11,6 +11,7 @@
   sgd logs [서비스] [-f]       로컬 로그
   sgd web deploy [폴더]        SPA 빌드(기본 web/dist)를 S3 web에 올림 (aws면 CloudFront 무효화)
   sgd db contract|reset|psql  로컬 DB: 계약 스키마 생성 / 비우기 / 접속
+  sgd admin add|remove|list   관리자 지정 (GitHub 로그인 기준, --target aws 가능)
   sgd aws login               AWS 자격증명 입력
   sgd aws secret <이름> [파일]  비밀값 입력 (github-app-key, github-client-secret 등)
   sgd aws show github         GitHub App 설정에 넣을 주소 (Webhook, Callback, Setup)
@@ -23,7 +24,7 @@ import json
 import subprocess
 import sys
 
-from . import aws, check, config, db, local, web
+from . import admin, aws, check, config, db, local, web
 from .targets import TargetNotReady, load_target, local_target
 from .util import Abort, _c, ask, fail, info, ok, title, warn
 
@@ -230,6 +231,12 @@ def build_parser():
     dsub.add_parser("contract"); dsub.add_parser("psql")
     s = dsub.add_parser("reset"); s.add_argument("--yes", action="store_true")
     s = sub.add_parser("logs"); s.add_argument("service", nargs="?"); s.add_argument("-f", "--follow", action="store_true")
+    m = sub.add_parser("admin")
+    msub = m.add_subparsers(dest="admin_cmd", required=True)
+    s = msub.add_parser("add"); s.add_argument("login"); s.add_argument("--professor", action="store_true")
+    s.add_argument("--target", choices=config.TARGETS)
+    s = msub.add_parser("remove"); s.add_argument("login"); s.add_argument("--target", choices=config.TARGETS)
+    s = msub.add_parser("list"); s.add_argument("--target", choices=config.TARGETS)
 
     a = sub.add_parser("aws")
     asub = a.add_subparsers(dest="aws_cmd", required=True)
@@ -273,6 +280,17 @@ def main(argv=None):
                 db.reset(args.yes)
             else:
                 db.psql()
+        elif args.cmd == "admin":
+            try:
+                t = load_target(target)
+            except TargetNotReady as e:
+                raise Abort(str(e))
+            if args.admin_cmd == "add":
+                admin.add(t, args.login, "PROFESSOR" if args.professor else "ADMIN")
+            elif args.admin_cmd == "remove":
+                admin.remove(t, args.login)
+            else:
+                admin.list_admins(t)
         elif args.cmd == "aws":
             if args.aws_cmd == "login":
                 aws.login()
