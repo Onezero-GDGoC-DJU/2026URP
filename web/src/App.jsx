@@ -95,6 +95,13 @@ const MENUS = {
 // /admin(통계)을 볼 수 있는 역할. 나머지 /admin/* 관리 화면은 ADMIN만
 const STATS_ROLES = ['ADMIN', 'PROFESSOR']
 
+// 운영자(관리자·교수) 로그인 화면 주소. 메뉴·화면에 노출하지 않는다.
+// 주소를 숨기는 것은 노출을 줄이는 것뿐이고, 실제 권한은 서버가 users.role로 확인한다
+const ADMIN_ENTRY = '/oz-7k2m9x'
+
+// GitHub 로그인을 다녀오는 동안 '어디서 시작했는지' 기억 (운영자면 바로 관리자 화면으로)
+const AFTER_LOGIN_KEY = 'sgd-after-login'
+
 // /auth/github/callback이 돌려보내는 ?login= 결과 (api app.py)
 const LOGIN_RESULT = new URLSearchParams(window.location.search).get('login')
 
@@ -292,6 +299,7 @@ export default function App() {
   const [filters, setFilters] = useState({
     program_id: '',
     team_id: '',
+    status: 'LINKED',
   })
 
   const [programForm, setProgramForm] = useState({
@@ -360,20 +368,31 @@ export default function App() {
     }
   }
 
-  function githubLogin() {
+  function githubLogin(next = '/') {
+    sessionStorage.setItem(AFTER_LOGIN_KEY, next)
     window.location.assign(
-      `${API_BASE}/auth/github/login`
+      `${API_BASE}/auth/github/login?next=${encodeURIComponent(next)}`
     )
   }
 
   async function refreshSession() {
+    const afterLogin = sessionStorage.getItem(AFTER_LOGIN_KEY)
+    sessionStorage.removeItem(AFTER_LOGIN_KEY)
+
     try {
       const result = await api('/api/me')
 
       setSession(result)
       setPreviewRole('')
 
-      if (window.location.pathname === '/') {
+      if (
+        afterLogin === ADMIN_ENTRY &&
+        window.location.pathname === ADMIN_ENTRY &&
+        STATS_ROLES.includes(result.user?.role)
+      ) {
+        window.history.replaceState({}, '', '/admin')
+        setPath('/admin')
+      } else if (window.location.pathname === '/') {
         if (STATS_ROLES.includes(result.user?.role)) {
           window.history.replaceState({}, '', '/admin')
           setPath('/admin')
@@ -502,6 +521,20 @@ export default function App() {
     } finally {
       setBusy(false)
     }
+  }
+
+  // 운영자 로그인 화면: 로그아웃하고 GitHub 계정 선택 화면으로 (api가 prompt=select_account를 붙임)
+  async function switchAccount() {
+    try {
+      await api('/auth/logout', {
+        method: 'POST',
+        csrf,
+      })
+    } catch {
+      // 세션이 이미 없어도 그대로 진행
+    }
+
+    githubLogin(ADMIN_ENTRY)
   }
 
   async function logout() {
@@ -747,6 +780,10 @@ export default function App() {
       params.set('team_id', filters.team_id)
     }
 
+    if (filters.status) {
+      params.set('status', filters.status)
+    }
+
     api(`/api/admin/repos?${params}`)
       .then((result) => {
         setAdminRepos(getItems(result))
@@ -755,6 +792,7 @@ export default function App() {
   }, [
     filters.program_id,
     filters.team_id,
+    filters.status,
     role,
     isPreview,
     adminRepoReload,
@@ -883,7 +921,11 @@ export default function App() {
           <button
             onClick={() =>
               role === 'PUBLIC'
-                ? githubLogin()
+                ? window.open(
+                    APP_PAGE_URL,
+                    '_blank',
+                    'noopener,noreferrer'
+                  )
                 : navigate(
                     STATS_ROLES.includes(role)
                       ? '/admin'
@@ -894,10 +936,14 @@ export default function App() {
             <span>03</span>
             <strong>
               {role === 'PUBLIC'
-                ? 'GitHub 로그인'
+                ? 'GitHub App 설치'
                 : '내 대시보드'}
             </strong>
-            <small>플랫폼 이용하기</small>
+            <small>
+              {role === 'PUBLIC'
+                ? '팀 저장소에 설치하기 ↗'
+                : '플랫폼 이용하기'}
+            </small>
           </button>
         </div>
 
@@ -1708,6 +1754,23 @@ export default function App() {
         >
           <div className="form-grid">
             <label>
+              상태
+              <select
+                value={filters.status}
+                onChange={(event) =>
+                  setFilters({
+                    ...filters,
+                    status: event.target.value,
+                  })
+                }
+              >
+                <option value="LINKED">수집 중 (LINKED)</option>
+                <option value="UNLINKED">제외됨 (UNLINKED)</option>
+                <option value="">전체</option>
+              </select>
+            </label>
+
+            <label>
               사업·프로그램
               <select
                 value={filters.program_id}
@@ -2452,6 +2515,85 @@ export default function App() {
     )
   }
 
+  function renderNotFound() {
+    return (
+      <Panel title="페이지를 찾을 수 없습니다.">
+        <button
+          className="secondary-button"
+          onClick={() => navigate('/')}
+        >
+          홈으로 이동
+        </button>
+      </Panel>
+    )
+  }
+
+  function renderAdminEntry() {
+    const user = session?.user
+    const operator = STATS_ROLES.includes(user?.role)
+
+    let guide =
+      '운영자로 등록된 GitHub 계정으로 로그인하세요. GitHub 화면에서 사용할 계정을 고를 수 있습니다.'
+
+    if (user && operator) {
+      guide = `권한: ${user.role}. 다른 계정으로 바꾸려면 '다른 계정으로 로그인'을 누르세요.`
+    } else if (user) {
+      guide =
+        '이 계정은 운영자로 등록되어 있지 않습니다. 운영자에게 등록을 요청하거나 다른 계정으로 로그인하세요.'
+    }
+
+    return (
+      <>
+        <h1 className="page-title">운영자 로그인</h1>
+
+        <Panel
+          title={
+            user
+              ? `${user.login} 계정으로 로그인되어 있습니다.`
+              : 'GitHub 계정으로 로그인합니다.'
+          }
+        >
+          <p>{guide}</p>
+
+          <div className="button-group">
+            {operator && (
+              <button
+                className="primary-button"
+                onClick={() => navigate('/admin')}
+              >
+                관리자 화면으로
+              </button>
+            )}
+
+            {user ? (
+              <>
+                <button
+                  className="secondary-button"
+                  onClick={switchAccount}
+                >
+                  다른 계정으로 로그인
+                </button>
+                <button
+                  className="secondary-button"
+                  onClick={logout}
+                >
+                  로그아웃
+                </button>
+              </>
+            ) : (
+              <button
+                className="primary-button"
+                onClick={() => githubLogin(ADMIN_ENTRY)}
+              >
+                GitHub로 로그인
+              </button>
+            )}
+          </div>
+        </Panel>
+      </>
+    )
+  }
+
   function renderConsent() {
     const sections = [
       [
@@ -2502,6 +2644,7 @@ export default function App() {
       '/guide/install',
       '/teams/public',
       '/install/complete',
+      ADMIN_ENTRY,
     ].includes(path)
 
     if (session?.consent_required && !publicPage) {
@@ -2509,6 +2652,8 @@ export default function App() {
     }
 
     if (path === '/') return renderHome()
+
+    if (path === ADMIN_ENTRY) return renderAdminEntry()
 
     if (path === '/guide/install') {
       return renderGuide()
@@ -2530,25 +2675,22 @@ export default function App() {
         ? STATS_ROLES.includes(role)
         : role === 'ADMIN'
 
+    // 운영자가 아니면 관리자 화면이 있다는 것도 드러내지 않는다 (교수는 통계 외 관리 화면만 '권한 없음')
     if (adminOnly && !allowed) {
-      return (
-        <Panel title={
-          role === 'PUBLIC'
-            ? '로그인이 필요합니다.'
-            : '권한 없음'
-        }>
+      return role === 'PROFESSOR' ? (
+        <Panel title="권한 없음">
           관리자 계정으로 로그인해야 이용할 수 있습니다.
         </Panel>
+      ) : (
+        renderNotFound()
       )
     }
 
     if (studentOnly && role !== 'STUDENT') {
-      return (
-        <Panel title={
-          role === 'PUBLIC'
-            ? '로그인이 필요합니다.'
-            : '권한 없음'
-        }>
+      return role === 'PUBLIC' ? (
+        renderNotFound()
+      ) : (
+        <Panel title="권한 없음">
           학생 계정으로 로그인해야 이용할 수 있습니다.
         </Panel>
       )
@@ -2592,16 +2734,7 @@ export default function App() {
       return renderAudit()
     }
 
-    return (
-      <Panel title="페이지를 찾을 수 없습니다.">
-        <button
-          className="secondary-button"
-          onClick={() => navigate('/')}
-        >
-          홈으로 이동
-        </button>
-      </Panel>
-    )
+    return renderNotFound()
   }
 
   return (
@@ -2640,19 +2773,14 @@ export default function App() {
           <div className="login-area">
             {role !== 'PUBLIC' && (
               <span className="role-badge">
-                {role}
+                {session?.user?.login
+                  ? `${session.user.login} · ${role}`
+                  : role}
                 {isPreview ? ' 미리보기' : ''}
               </span>
             )}
 
-            {role === 'PUBLIC' ? (
-              <button
-                className="primary-button"
-                onClick={githubLogin}
-              >
-                GitHub 로그인
-              </button>
-            ) : (
+            {role !== 'PUBLIC' && (
               <button
                 className="secondary-button"
                 onClick={logout}

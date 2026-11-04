@@ -106,8 +106,15 @@ def authorize_url(client_id, state):
         "redirect_uri": f"{public_base_url()}/auth/github/callback",
         "state": state,
         "allow_signup": "false",
+        # 브라우저의 GitHub 로그인 계정으로 바로 넘어가지 않고 계정 선택 화면을 띄운다 (다른 계정으로 로그인 가능)
+        "prompt": "select_account",
     })
     return f"https://github.com/login/oauth/authorize?{query}"
+
+
+def with_login_result(path, result):
+    """로그인을 시작한 화면(next)으로 돌려보낼 때 결과(failed, cancelled)를 붙인다."""
+    return f"{path}{'&' if '?' in path else '?'}login={result}"
 
 
 def _request(url, data=None, headers=None):

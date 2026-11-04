@@ -52,6 +52,10 @@ IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080
   `bad_verification_code` = code 만료·재사용. 웹은 `/?login=failed`(실패), `/?login=cancelled`(사용자가 취소)를 안내로 보여 준다
 - App 설정 "Request user authorization (OAuth) during installation"이 켜져 있어 설치 직후 state 없이 callback으로 오면 로그인하지 않고 `/install/complete`로 보낸다
 - PROFESSOR는 `/admin`(통계)만 볼 수 있다. 나머지 `/admin/*` 관리 화면은 ADMIN만
+- **운영자 로그인 주소는 `/oz-7k2m9x`** (web `ADMIN_ENTRY`). 메뉴와 공개 화면에는 로그인 버튼이 없고, 운영자가 아닌 사람에게는 `/admin`도 "페이지를 찾을 수 없습니다"로 보인다.
+  주소를 숨기는 것은 노출을 줄이는 것뿐이고 실제 권한은 서버가 `users.role`로 확인한다. 주소를 바꾸려면 `web/src/App.jsx`의 `ADMIN_ENTRY`만 고치면 된다
+- 로그인할 때 GitHub 계정 선택 화면이 뜬다 (`prompt=select_account`). 다른 GitHub 계정으로 로그인하려면 운영자 로그인 화면의 "다른 계정으로 로그인"을 누른다.
+  로그인에 실패하거나 취소하면 로그인을 시작한 화면으로 `?login=failed|cancelled`를 붙여 돌려보낸다
 
 ## P0 (11/19) 주의할 것
 
