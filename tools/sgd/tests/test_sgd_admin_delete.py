@@ -14,9 +14,6 @@ sys.path.insert(0, str(ROOT))
 from sgd import admin  # noqa: E402
 from sgd.util import Abort  # noqa: E402
 
-psycopg = pytest.importorskip("psycopg")
-from psycopg import sql  # noqa: E402
-
 TARGET = SimpleNamespace(name="local")
 
 
@@ -25,6 +22,9 @@ def db(monkeypatch):
     dsn = os.environ.get("WORKER_TEST_DB_DSN")
     if not dsn:
         pytest.skip("Set WORKER_TEST_DB_DSN to run real PostgreSQL tests")
+    psycopg = pytest.importorskip("psycopg")  # 모듈 맨 위에서 하면 unittest discover(ci.yml)가 import 오류로 본다
+    from psycopg import sql
+
     from backend.worker.db import migrate
 
     schema = "sgd_test_" + uuid.uuid4().hex
