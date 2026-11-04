@@ -55,7 +55,7 @@ def send(processor, name, delivery=None, payload=None, event=None):
 def test_migrations_can_restart_and_match_contract(database):
     with database() as conn:
         migrate(conn)
-        assert conn.execute('SELECT count(*) FROM worker_schema_migrations').fetchone() == (2,)
+        assert conn.execute('SELECT count(*) FROM worker_schema_migrations').fetchone() == (3,)
         actual = conn.execute('''SELECT table_name, column_name, data_type, is_nullable
             FROM information_schema.columns WHERE table_schema = current_schema()
             AND table_name <> 'worker_schema_migrations'
@@ -256,3 +256,191 @@ def test_upsert_preserves_team_and_project_associations(database):
         assert conn.execute('SELECT team_id FROM installations').fetchone() == (77,)
         assert conn.execute('SELECT DISTINCT project_id FROM repos').fetchall() == [(88,)]
         assert conn.execute('SELECT full_name FROM repos WHERE repo_id = 30000001').fetchone() == ('example-student/renamed',)
+
+
+# ---------------------------------------------------------------- backfill (과거 활동 가져오기)
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+from urllib.parse import parse_qsl  # noqa: E402
+
+from backend.worker import backfill  # noqa: E402
+from backend.worker.github import GitHubError  # noqa: E402
+
+EMAIL = 'person@example.com'
+REAL_NAME = 'Real Name'
+
+
+def gh_commit(sha, message, date, login=None, uid=None):
+    return {'sha': sha, 'html_url': f'https://github.com/example-student/team-project/commit/{sha}',
+            'commit': {'message': message, 'author': {'name': REAL_NAME, 'email': EMAIL, 'date': date},
+                       'committer': {'name': REAL_NAME, 'email': EMAIL, 'date': date}},
+            'author': {'login': login, 'id': uid} if login else None}
+
+
+def gh_item(number, created, state='open', merged_at=None, pr=False):
+    item = {'number': number, 'title': f'item {number}', 'state': state, 'created_at': created,
+            'html_url': f'https://github.com/example-student/team-project/issues/{number}',
+            'user': {'login': 'example-student', 'id': 20000001}, 'body': 'secret body ' + EMAIL}
+    if merged_at:
+        item['merged_at'] = merged_at
+    if pr:
+        item['pull_request'] = {'url': 'https://api.github.com/x'}
+    return item
+
+
+class FakeGitHub:
+    """routes: 경로(쿼리 제외) -> 함수(params) -> list 또는 GitHubError."""
+    def __init__(self, routes, token_error=None):
+        self.routes, self.token_error, self.calls = routes, token_error, []
+
+    def installation_token(self, installation_id):
+        if self.token_error:
+            raise self.token_error
+        return 'installation-token'
+
+    def get(self, path, token):
+        assert token == 'installation-token'
+        base, _, query = path.partition('?')
+        self.calls.append(path)
+        result = self.routes.get(base, lambda params: [])(dict(parse_qsl(query)))
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def jobs(database):
+    with database() as conn:
+        return {row[0]: row[1:] for row in conn.execute(
+            'SELECT repo_id, status, items, last_error, attempts FROM backfill_jobs ORDER BY repo_id')}
+
+
+def make_due(database):
+    with database() as conn:
+        conn.execute('UPDATE backfill_jobs SET next_attempt_at = now()')
+
+
+def full_history_routes():
+    repo = '/repos/example-student/team-project'
+    main = [gh_commit('c1', 'first line\n\nbody with ' + EMAIL, '2025-03-01T00:00:00Z', 'example-student', 20000001),
+            gh_commit('c2', 'no linked account', '2025-02-01T00:00:00Z')]
+
+    def commits(params):
+        if params.get('sha') == 'feature':
+            return [gh_commit('c3', 'feature work', '2025-04-01T00:00:00Z', 'example-teammate', 20000002)] + main
+        return main
+
+    return {
+        f'{repo}/commits': commits,
+        f'{repo}/branches': lambda params: [{'name': 'main'}, {'name': 'feature'}],
+        f'{repo}/pulls': lambda params: [gh_item(2, '2025-05-01T00:00:00Z', 'closed', merged_at='2025-05-02T00:00:00Z'),
+                                         gh_item(1, '2024-01-01T00:00:00Z')],
+        f'{repo}/issues': lambda params: [gh_item(5, '2025-06-01T00:00:00Z'),
+                                          gh_item(2, '2025-05-01T00:00:00Z', pr=True),
+                                          gh_item(3, '2024-02-01T00:00:00Z', 'closed')],
+        '/repos/example-student/team-project-private/commits': lambda params: GitHubError(status=409),
+        '/repos/example-student/team-project-private/issues': lambda params: GitHubError(status=410),
+    }
+
+
+def test_backfill_imports_full_history_once_without_emails_or_bodies(database):
+    send(EventProcessor(database), 'installation.created')
+    github = FakeGitHub(full_history_routes())
+    assert backfill.run_once(database, github, days=0, budget_seconds=30) == 2
+    with database() as conn:
+        rows = conn.execute('''SELECT kind, ref, actor_github_id, actor_login, title, state FROM activities
+                               WHERE repo_id = 30000001 ORDER BY kind, ref''').fetchall()
+        everything = conn.execute('SELECT * FROM activities').fetchall()
+    assert rows == [('COMMIT', 'c1', 20000001, 'example-student', 'first line', None),
+                    ('COMMIT', 'c2', None, None, 'no linked account', None),
+                    ('COMMIT', 'c3', 20000002, 'example-teammate', 'feature work', None),
+                    ('ISSUE', '3', 20000001, 'example-student', 'item 3', 'closed'),
+                    ('ISSUE', '5', 20000001, 'example-student', 'item 5', 'open'),
+                    ('PR', '1', 20000001, 'example-student', 'item 1', 'open'),
+                    ('PR', '2', 20000001, 'example-student', 'item 2', 'merged')]
+    assert EMAIL not in str(everything) and REAL_NAME not in str(everything) and 'secret body' not in str(everything)
+    assert jobs(database) == {30000001: ('DONE', 7, None, 1), 30000002: ('DONE', 0, None, 1)}
+    # main 브랜치는 기본 브랜치에서 이미 본 커밋뿐이라 한 쪽만 읽고 멈춘다
+    assert sum('sha=main' in call for call in github.calls) == 1
+
+    calls = len(github.calls)
+    assert backfill.run_once(database, github, days=0, budget_seconds=30) == 0
+    assert len(github.calls) == calls
+
+
+def test_backfill_window_stops_at_since(database):
+    send(EventProcessor(database), 'installation.created')
+    now = datetime.now(timezone.utc)
+    recent, old = (now - timedelta(days=10)).isoformat(), (now - timedelta(days=200)).isoformat()
+    repo = '/repos/example-student/team-project'
+    seen = {}
+
+    def commits(params):
+        seen.setdefault('since', params.get('since'))
+        return [gh_commit('r1', 'recent', recent)]
+
+    github = FakeGitHub({f'{repo}/commits': commits,
+                         f'{repo}/pulls': lambda params: [gh_item(9, recent), gh_item(8, old), gh_item(7, old)],
+                         f'{repo}/issues': lambda params: [gh_item(4, old)]})
+    backfill.run_once(database, github, days=90, budget_seconds=30)
+    with database() as conn:
+        refs = conn.execute("SELECT kind, ref FROM activities WHERE repo_id = 30000001 ORDER BY kind, ref").fetchall()
+    assert refs == [('COMMIT', 'r1'), ('PR', '9')]
+    assert seen['since'].endswith('Z')
+
+
+def test_backfill_skips_all_repository_installs_and_unlinked_repos(database):
+    payload = fixture('installation.created')
+    payload['installation']['repository_selection'] = 'all'
+    github_app = Mock()
+    github_app.repositories.return_value = payload['repositories']
+    send(EventProcessor(database, github_app), 'installation.created', payload=payload)
+    github = FakeGitHub(full_history_routes())
+    assert backfill.run_once(database, github, days=0, budget_seconds=30) == 0
+    assert jobs(database) == {} and github.calls == []
+
+    # 나중에 팀 저장소만 고르도록 바꾸면 그때 가져온다. 빠진 저장소는 가져오지 않는다
+    with database() as conn:
+        conn.execute("UPDATE installations SET repo_selection = 'selected'")
+        conn.execute("UPDATE repos SET status = 'UNLINKED' WHERE repo_id = 30000002")
+    assert backfill.run_once(database, github, days=0, budget_seconds=30) == 1
+    assert jobs(database) == {30000001: ('DONE', 7, None, 1)}
+
+
+def test_backfill_retries_then_fails_and_missing_repo_fails_at_once(database):
+    send(EventProcessor(database), 'installation.created')
+    flaky = FakeGitHub({}, token_error=GitHubError(status=502))
+    backfill.run_once(database, flaky, days=0, budget_seconds=30)
+    assert jobs(database)[30000001] == ('PENDING', None, 'http_502', 1)
+    assert backfill.run_once(database, flaky, days=0, budget_seconds=30) == 0  # 아직 기한 전
+    for _ in range(backfill.MAX_ATTEMPTS - 1):
+        make_due(database)
+        backfill.run_once(database, flaky, days=0, budget_seconds=30)
+    assert jobs(database)[30000001] == ('FAILED', None, 'http_502', backfill.MAX_ATTEMPTS)
+
+    with database() as conn:
+        conn.execute('DELETE FROM backfill_jobs')
+    gone = FakeGitHub({'/repos/example-student/team-project/commits': lambda params: GitHubError(status=404)})
+    backfill.run_once(database, gone, days=0, budget_seconds=30)
+    assert jobs(database)[30000001] == ('FAILED', None, 'http_404', 1)
+
+
+def test_backfill_never_regresses_newer_webhook_data(database):
+    processor = EventProcessor(database)
+    send(processor, 'installation.created')
+    send(processor, 'push')
+    send(processor, 'issues.closed')
+    repo = '/repos/example-student/team-project'
+    with database() as conn:
+        sha, title = conn.execute("SELECT ref, title FROM activities WHERE kind = 'COMMIT' ORDER BY ref").fetchall()[0]
+    github = FakeGitHub({f'{repo}/commits': lambda params: [gh_commit(sha, 'rewritten title', '2026-11-03T00:00:00Z')],
+                         f'{repo}/issues': lambda params: [gh_item(12, '2026-11-03T02:00:00Z', 'open')]})
+    backfill.run_once(database, github, days=0, budget_seconds=30)
+    with database() as conn:
+        assert conn.execute("SELECT title FROM activities WHERE kind = 'COMMIT' AND ref = %s", (sha,)).fetchone() == (title,)
+        assert conn.execute("SELECT state FROM activities WHERE kind = 'ISSUE' AND ref = '12'").fetchone() == ('closed',)
+
+
+def test_backfill_needs_the_app_key(database):
+    send(EventProcessor(database), 'installation.created')
+    assert backfill.run_once(database, None, days=0, budget_seconds=30) == 0
+    assert jobs(database) == {}

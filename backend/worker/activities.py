@@ -48,6 +48,22 @@ def commit_rows(payload):
     return rows
 
 
+def rest_commit_row(item):
+    """REST /repos/{repo}/commits 목록의 커밋 하나 (backfill). 작성자 이메일·이름은 쓰지 않는다."""
+    sha = item.get('sha') if isinstance(item, dict) else None
+    commit = item.get('commit') if isinstance(item, dict) else None
+    if not isinstance(sha, str) or not sha or not isinstance(commit, dict):
+        return None
+    when = (commit.get('author') or {}).get('date') or (commit.get('committer') or {}).get('date')
+    if not isinstance(when, str):
+        return None
+    # item.author는 GitHub 계정과 연결된 작성자만 있다 (이메일이 계정에 없으면 null)
+    user = item.get('author') if isinstance(item.get('author'), dict) else {}
+    return ('COMMIT', sha, _id(user.get('id')),
+            user.get('login') if isinstance(user.get('login'), str) else None,
+            _first_line(commit.get('message')), None, timestamp(when), item.get('html_url'))
+
+
 def item_row(kind, item):
     """PR/이슈 하나. occurred_at은 생성 시각 (주간 통계 기준)."""
     user = item.get('user') or {}
@@ -83,19 +99,29 @@ def apply(conn, event, payload):
     else:
         return 'IGNORED'
 
-    for kind, ref, github_id, login, title, state, occurred_at, url in rows:
-        conn.execute('''
-            INSERT INTO activities(repo_id, kind, ref, actor_github_id, actor_login, title, state, occurred_at, url)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (repo_id, kind, ref) DO UPDATE SET
-                title = COALESCE(EXCLUDED.title, activities.title),
-                url = COALESCE(EXCLUDED.url, activities.url),
-                -- 늦게 도착한 opened가 closed/merged를 되돌리지 않는다. merged는 최종 상태.
-                state = CASE
-                    WHEN activities.state = 'merged' THEN activities.state
-                    WHEN activities.state IN ('closed', 'merged') AND EXCLUDED.state = 'open' AND NOT %s
-                        THEN activities.state
-                    ELSE COALESCE(EXCLUDED.state, activities.state) END
-            WHERE activities.kind <> 'COMMIT' ''',
-            (rid, kind, ref, github_id, login, title, state, occurred_at, url, reopened))
+    upsert(conn, rid, rows, reopened)
     return 'PROCESSED'
+
+
+UPSERT = '''
+    INSERT INTO activities(repo_id, kind, ref, actor_github_id, actor_login, title, state, occurred_at, url)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+    ON CONFLICT (repo_id, kind, ref) DO UPDATE SET
+        title = COALESCE(EXCLUDED.title, activities.title),
+        url = COALESCE(EXCLUDED.url, activities.url),
+        -- 늦게 도착한 opened가 closed/merged를 되돌리지 않는다. merged는 최종 상태.
+        state = CASE
+            WHEN activities.state = 'merged' THEN activities.state
+            WHEN activities.state IN ('closed', 'merged') AND EXCLUDED.state = 'open' AND NOT %s
+                THEN activities.state
+            ELSE COALESCE(EXCLUDED.state, activities.state) END
+    WHERE activities.kind <> 'COMMIT' '''
+
+
+def upsert(conn, rid, rows, reopened=False):
+    """webhook과 backfill이 같은 규칙으로 쓴다. 커밋은 한 번 들어가면 바뀌지 않는다."""
+    if not rows:
+        return
+    with conn.cursor() as cur:
+        cur.executemany(UPSERT, [(rid, kind, ref, github_id, login, title, state, occurred_at, url, reopened)
+                                 for kind, ref, github_id, login, title, state, occurred_at, url in rows])
