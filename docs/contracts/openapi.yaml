@@ -169,7 +169,9 @@ paths:
                       name: { type: [string, "null"] }
                       student_id: { type: [string, "null"] }
                       department: { type: [string, "null"] }
-                  profile_required: { type: boolean, description: "STUDENT가 이름·학번·학과를 아직 안 넣었으면 true (넣어야 가입이 끝남)" }
+                  profile_required: { type: boolean, description: "GitHub 계정(학생·일반)이 가입 정보를 아직 안 넣었으면 true" }
+                  registered: { type: boolean, description: "가입 정보를 넣었는지 (운영자는 늘 true)" }
+                  auth: { type: string, enum: [github, operator], description: "GitHub 세션인지 운영자 ID 세션인지" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
   /api/me/profile:
@@ -188,10 +190,11 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, student_id, department]
+              required: [name, department]
               properties:
+                role: { type: string, enum: [STUDENT, GUEST], description: "처음 가입할 때만 쓰인다. 이후 직위는 관리자가 바꾼다" }
                 name: { type: string, minLength: 1, maxLength: 50, description: 앞뒤 공백은 지운다 }
-                student_id: { type: string, pattern: "^[0-9]{6,12}$" }
+                student_id: { type: [string, "null"], pattern: "^[0-9]{6,12}$", description: "학생이면 필수" }
                 department: { type: string, minLength: 1, maxLength: 50 }
                 consent: { type: boolean, default: false, description: 데이터 수집 및 공개 안내 동의 }
       responses:
@@ -813,11 +816,256 @@ paths:
                         name: { type: [string, "null"] }
                         student_id: { type: [string, "null"] }
                         department: { type: [string, "null"] }
-                        role: { type: string, enum: [ADMIN, PROFESSOR, STUDENT] }
+                        role: { type: string, enum: [SUPER_ADMIN, ADMIN, PROFESSOR, STUDENT, GUEST] }
+                        role_options:
+                          type: array
+                          description: 이 요청자가 이 계정에 줄 수 있는 직위 (못 바꾸면 빈 배열)
+                          items: { $ref: "#/components/schemas/Role" }
                         registered_at: { type: [string, "null"], format: date-time }
                         repos: { type: integer, description: GitHub에서 접근할 수 있는 수집 중 저장소 수 }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+
+  /auth/admin/login:
+    post:
+      tags: [auth]
+      x-stage: P1
+      summary: 운영자 ID 로그인 1단계 (ID/PW). 다음 단계와 그 단계의 CSRF 토큰, admin_session 쿠키를 준다
+      description: |
+        ID가 있는지 알 수 없게 오류는 401 `invalid_credentials` 하나다. 연속 5번 실패(비밀번호·OTP 합산)면 15분 잠금(423 `locked`,
+        비밀번호가 맞을 때만 알려 줌), 한 IP에서 15분에 20번 실패하면 429. 임시 비밀번호가 만료되면 401 `temp_password_expired`.
+        다음 단계: PASSWORD_CHANGE(임시 비밀번호) → OTP_SETUP(처음) 또는 OTP → ACTIVE. 단계 세션은 15분, 다른 API에는 못 쓴다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, maxLength: 64 }
+                password: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: 다음 단계
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stage, csrf_token]
+                properties:
+                  stage: { type: string, enum: [PASSWORD_CHANGE, OTP_SETUP, OTP] }
+                  csrf_token: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "423": { description: 잠김, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { description: IP 시도 제한, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /auth/admin/state:
+    get:
+      tags: [auth]
+      x-stage: P1
+      summary: 지금 운영자 로그인 단계 (화면을 새로 고쳐도 이어서). 없으면 stage null
+      responses:
+        "200":
+          description: 단계
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stage]
+                properties:
+                  stage: { type: [string, "null"], enum: [PASSWORD_CHANGE, OTP_SETUP, OTP, ACTIVE, null] }
+                  username: { type: string }
+                  role: { $ref: "#/components/schemas/Role" }
+                  csrf_token: { type: string }
+
+  /auth/admin/password:
+    post:
+      tags: [auth]
+      x-stage: P1
+      summary: 운영자 비밀번호 변경 (임시 비밀번호 단계는 필수, 로그인한 뒤에도 가능). 다른 세션은 모두 끝난다
+      description: 새 비밀번호 규칙을 지키지 않으면 400 `weak_password` (message에 이유). 지금 비밀번호가 틀리면 연속 실패에 들어간다.
+      parameters: [{ $ref: "#/components/parameters/Csrf" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, maxLength: 128 }
+                new_password: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        "200": { description: 다음 단계, content: { application/json: { schema: { type: object, properties: { stage: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /auth/admin/otp/setup:
+    get:
+      tags: [auth]
+      x-stage: P1
+      summary: OTP 등록용 비밀키와 otpauth 주소 (OTP_SETUP 단계). 등록을 끝낼 때까지 같은 키
+      responses:
+        "200":
+          description: 비밀키
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [secret, otpauth_uri]
+                properties:
+                  secret: { type: string }
+                  otpauth_uri: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [auth]
+      x-stage: P1
+      summary: OTP 등록 확인 (6자리). 맞으면 ACTIVE 세션을 새 토큰으로 발급
+      parameters: [{ $ref: "#/components/parameters/Csrf" }]
+      requestBody: { $ref: "#/components/requestBodies/OtpCode" }
+      responses:
+        "200": { $ref: "#/components/responses/OperatorActive" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /auth/admin/otp:
+    post:
+      tags: [auth]
+      x-stage: P1
+      summary: OTP 입력 (6자리, 앞뒤 30초 허용, 같은 코드 재사용 불가). 맞으면 ACTIVE 세션을 새 토큰으로 발급
+      parameters: [{ $ref: "#/components/parameters/Csrf" }]
+      requestBody: { $ref: "#/components/requestBodies/OtpCode" }
+      responses:
+        "200": { $ref: "#/components/responses/OperatorActive" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "423": { description: 잠김, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /api/admin/users/{user_id}:
+    patch:
+      tags: [admin]
+      x-stage: P1
+      summary: GitHub 계정 직위 변경 (최고관리자·관리자). 관리자까지 줄 수 있고, 최고관리자 계정과 자기 자신은 못 바꾼다. audit ROLE_CHANGED
+      security: [{ session: [] }]
+      parameters:
+        - { name: user_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+        - { $ref: "#/components/parameters/Csrf" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "200": { description: 바뀜, content: { application/json: { schema: { type: object, properties: { id: { type: integer }, role: { $ref: "#/components/schemas/Role" } } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/admin/operators:
+    get:
+      tags: [admin]
+      x-stage: P1
+      summary: 운영자 ID 계정 목록 (최고관리자)
+      security: [{ session: [] }]
+      responses:
+        "200":
+          description: 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Operator" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [admin]
+      x-stage: P1
+      summary: 관리자·교수 ID 계정 만들기 (최고관리자). 임시 비밀번호(72시간)를 이 응답에서만 준다. audit OPERATOR_CREATED
+      security: [{ session: [] }]
+      parameters: [{ $ref: "#/components/parameters/Csrf" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, name, role]
+              properties:
+                username: { type: string, pattern: "^[a-z][a-z0-9._-]{3,31}$" }
+                name: { type: string, minLength: 1, maxLength: 50 }
+                role: { type: string, enum: [ADMIN, PROFESSOR] }
+      responses:
+        "201":
+          description: 만듦
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item, temp_password]
+                properties:
+                  item: { $ref: "#/components/schemas/Operator" }
+                  temp_password: { type: string, description: "한 번만 보인다. 저장되지 않는다" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: 이미 있는 ID, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /api/admin/operators/{user_id}:
+    patch:
+      tags: [admin]
+      x-stage: P1
+      summary: 운영자 ID 계정 직위(관리자↔교수)·이름·비활성화 (최고관리자). 자기 자신과 최고관리자 계정은 안 됨. 바뀌면 그 계정 세션이 끝난다
+      security: [{ session: [] }]
+      parameters:
+        - { name: user_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+        - { $ref: "#/components/parameters/Csrf" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string, enum: [ADMIN, PROFESSOR] }
+                name: { type: string, minLength: 1, maxLength: 50 }
+                disabled: { type: boolean }
+      responses:
+        "200": { description: 바뀜, content: { application/json: { schema: { type: object, properties: { item: { $ref: "#/components/schemas/Operator" } } } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/admin/operators/{user_id}/reset-password:
+    post:
+      tags: [admin]
+      x-stage: P1
+      summary: 임시 비밀번호 재발급 (최고관리자). 잠금 풀림, 세션 끝, 다음 로그인 때 변경 필수
+      security: [{ session: [] }]
+      parameters:
+        - { name: user_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+        - { $ref: "#/components/parameters/Csrf" }
+      responses:
+        "200": { description: 임시 비밀번호 (한 번만), content: { application/json: { schema: { type: object, properties: { temp_password: { type: string } } } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/admin/operators/{user_id}/reset-otp:
+    post:
+      tags: [admin]
+      x-stage: P1
+      summary: OTP 초기화 (최고관리자). 다음 로그인 때 다시 등록, 세션 끝
+      security: [{ session: [] }]
+      parameters:
+        - { name: user_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+        - { $ref: "#/components/parameters/Csrf" }
+      responses:
+        "204": { description: 초기화함 }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/admin/programs:
     get:
@@ -942,7 +1190,28 @@ components:
       required: true
       schema: { type: string }
 
+  requestBodies:
+    OtpCode:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: { type: string, pattern: "^[0-9]{6}$" }
+
   responses:
+    OperatorActive:
+      description: 로그인 완료. admin_session 쿠키를 새 토큰으로 바꾼다
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [stage, csrf_token]
+            properties:
+              stage: { type: string, enum: [ACTIVE] }
+              csrf_token: { type: string }
     BadRequest:
       description: 잘못된 요청
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -970,7 +1239,10 @@ components:
     InstallationStatus: { type: string, enum: [ACTIVE, SUSPENDED, REMOVED] }
     RepoStatus: { type: string, enum: [LINKED, UNLINKED] }
     ActivityKind: { type: string, enum: [COMMIT, PR, ISSUE] }
-    Role: { type: string, enum: [ADMIN, PROFESSOR, STUDENT] }
+    Role:
+      type: string
+      enum: [SUPER_ADMIN, ADMIN, PROFESSOR, STUDENT, GUEST]
+      description: "최고관리자 > 관리자(사업단) > 교수 > 학생 > 일반(게스트). 최고관리자는 운영자 ID 계정만"
     TeamRole: { type: string, enum: [LEADER, MEMBER] }
     TeamStatus: { type: string, enum: [PENDING, APPROVED, REJECTED] }
     TeamName:
@@ -1019,9 +1291,10 @@ components:
       required: [id, github_id, login, role]
       properties:
         id: { type: integer, format: int64 }
-        github_id: { type: integer, format: int64 }
-        login: { type: string }
+        github_id: { type: [integer, "null"], format: int64, description: "운영자 ID 계정이면 null" }
+        login: { type: string, description: "GitHub 로그인 또는 운영자 ID" }
         role: { $ref: "#/components/schemas/Role" }
+        name: { type: [string, "null"] }
 
     TeamSummary:
       type: object
@@ -1083,6 +1356,21 @@ components:
         prs: { type: integer, minimum: 0 }
         issues: { type: integer, minimum: 0 }
 
+    Operator:
+      type: object
+      required: [id, username, name, role, must_change_password, otp_enabled, locked, disabled]
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string }
+        name: { type: [string, "null"] }
+        role: { $ref: "#/components/schemas/Role" }
+        must_change_password: { type: boolean, description: 임시 비밀번호 상태 }
+        temp_password_expires_at: { type: [string, "null"], format: date-time }
+        otp_enabled: { type: boolean }
+        locked: { type: [boolean, "null"] }
+        disabled: { type: boolean }
+        last_login_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
     Program:
       type: object
       required: [id, year, business, name, is_open, created_at, repos]

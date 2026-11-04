@@ -61,13 +61,29 @@ IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080
   `incorrect_client_credentials` = SSM client secret이 틀림, `redirect_uri_mismatch` = App의 Callback URL이 `PUBLIC_BASE_URL/auth/github/callback`과 다름,
   `bad_verification_code` = code 만료·재사용. 웹은 `/?login=failed`(실패), `/?login=cancelled`(사용자가 취소)를 안내로 보여 준다
 - App 설정 "Request user authorization (OAuth) during installation"이 켜져 있어 설치 직후 state 없이 callback으로 오면 로그인하지 않고 `/install/complete`로 보낸다
-- PROFESSOR는 `/admin`(통계)만 볼 수 있다. 나머지 `/admin/*` 관리 화면은 ADMIN만
 - 참여자 로그인: 홈 헤더의 "GitHub 로그인" → `/my/repos`. 로그인할 때 사용자 토큰으로 `GET /user/installations`,
   `/user/installations/{id}/repositories`를 읽어 접근 가능한 저장소를 `user_repos`에 저장한다 (토큰은 저장 안 함). 목록을 바꾸려면 다시 로그인
-- **운영자 로그인 주소는 `/oz-7k2m9x`** (web `ADMIN_ENTRY`). 메뉴와 공개 화면에는 로그인 버튼이 없고, 운영자가 아닌 사람에게는 `/admin`도 "페이지를 찾을 수 없습니다"로 보인다.
-  주소를 숨기는 것은 노출을 줄이는 것뿐이고 실제 권한은 서버가 `users.role`로 확인한다. 주소를 바꾸려면 `web/src/App.jsx`의 `ADMIN_ENTRY`만 고치면 된다
-- 로그인할 때 GitHub 계정 선택 화면이 뜬다 (`prompt=select_account`). 다른 GitHub 계정으로 로그인하려면 운영자 로그인 화면의 "다른 계정으로 로그인"을 누른다.
-  로그인에 실패하거나 취소하면 로그인을 시작한 화면으로 `?login=failed|cancelled`를 붙여 돌려보낸다
+- GitHub 로그인 때 계정 선택 화면이 뜬다 (`prompt=select_account`). 실패하거나 취소하면 로그인을 시작한 화면으로 `?login=failed|cancelled`를 붙여 돌려보낸다
+
+## 직위와 운영자 ID 계정 (11/4)
+
+| 직위 | 계정 | 할 수 있는 것 |
+| --- | --- | --- |
+| 최고관리자 SUPER_ADMIN | ID 계정만 (`sgd admin bootstrap`) | 전부 + 운영자 ID 계정 관리(만들기, 임시 비밀번호 재발급, OTP 초기화, 비활성화) |
+| 관리자 ADMIN (사업단) | ID 계정 또는 승급한 GitHub 계정 | 통계·참여자·프로그램·저장소 지정 + GitHub 계정 직위 변경(관리자까지) + 감사 기록 |
+| 교수 PROFESSOR | ID 계정 또는 승급한 GitHub 계정 | 통계·참여자·프로그램·저장소 지정 (직위 변경, 감사 기록 불가) |
+| 학생 STUDENT | GitHub (가입 때 선택) | 내 저장소 프로그램 지정 |
+| 일반 GUEST | GitHub (가입 때 선택, 새 계정 기본값) | 공개 화면만. 교수는 일반으로 가입한 뒤 관리자가 교수로 올린다 |
+
+- **운영자 로그인 주소 `/oz-7k2m9x`** (web `ADMIN_ENTRY`, 메뉴에 없음): ID/PW → 임시 비밀번호면 변경 강제 → OTP(TOTP) 등록 또는 입력 → 로그인.
+  주소를 숨기는 것은 노출을 줄이는 것뿐이고 실제 권한은 서버가 확인한다
+- **첫 최고관리자**: `.\sgd.cmd admin bootstrap <id> --target aws` → 임시 비밀번호가 한 번만 보인다 (72시간 안에 로그인, 바로 변경 + OTP 등록).
+  잠겼거나 OTP 기기를 잃으면 `.\sgd.cmd admin reset <id> --target aws` (새 임시 비밀번호, OTP·잠금·세션 초기화)
+- **보안**: 비밀번호는 scrypt 해시만 저장, 규칙(12자 이상, 문자 3종류 이상, ID 포함 금지, 같은 문자 4번 연속 금지, 흔한 비밀번호 금지),
+  연속 5번 실패하면(비밀번호·OTP 합산) 15분 잠금, IP별 15분 20번 실패 제한, 오류 문구는 ID가 있는지 알 수 없게 같다.
+  세션은 서버에 저장(쿠키 `admin_session`, DB에는 SHA-256만), 30분 무활동·8시간이면 끝, 로그아웃·비밀번호 변경·비활성화·직위 변경 때 즉시 무효.
+  OTP 비밀키는 `SESSION_SECRET`에서 만든 키로 암호화한다 → **`SESSION_SECRET`을 바꾸면 모든 운영자가 OTP를 다시 등록해야 한다** (`sgd admin reset` 또는 최고관리자의 OTP 초기화)
+- 로그인 성공·실패, 잠금, 비밀번호 변경, OTP 등록, 계정 생성·변경, 직위 변경은 감사 기록에 남는다 (비밀번호·OTP·이름·학번은 남기지 않음)
 
 ## P0 (11/19) 주의할 것
 
