@@ -48,7 +48,9 @@ resource "aws_instance" "app" {
 
   lifecycle {
     # 새 AMI가 나올 때마다 교체되지 않게 한다 (T13). 최신 AMI로 바꾸려면 -replace
-    ignore_changes = [ami]
+    # associate_public_ip_address: 만들 때만 쓰는 값(false, 퍼블릭 IP는 EIP 하나). EIP가 붙으면 AWS가 true로
+    #   돌려줘서 plan마다 '교체'가 나왔다 (11/4 v0.3.1 배포 때 EC2가 교체됨). 이후 차이는 무시한다
+    ignore_changes = [ami, associate_public_ip_address]
   }
 }
 
