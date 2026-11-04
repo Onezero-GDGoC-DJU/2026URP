@@ -102,6 +102,7 @@ S3 원본, 큐 상태, DB 결과, API 응답, Billing 화면을 증빙으로 남
 
 **당일**
 1. `sgd check m1`: 시연 전 점검 (가짜 설치로 전체 흐름 확인. aws 대상이면 끝나고 가짜 행을 지운다)
+   - aws 점검이 도는 1~2분 동안은 가짜 설치(`example-student`)가 `/admin`에 보인다. `/admin` 화면 시연은 점검이 `fixture 설치 … 행 삭제`를 출력한 뒤에 한다
 2. 팀 외부 계정이 설치 링크로 App을 설치하고 repo를 선택한다 (#1)
 3. App 설정 → Advanced → Recent Deliveries에서 `installation` 이벤트가 202인지 확인하고, payload의 `installation.id`를 확인한다
 4. `sgd check m1 --installation <id>`: 실제 설치가 DB와 API에 들어왔는지 확인 (#3, #6)

@@ -7,6 +7,7 @@
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import logging
 import os
@@ -146,7 +147,8 @@ def github_user(code):
     except urllib.error.HTTPError as e:
         _failed("http", e.code)
         return None
-    except (urllib.error.URLError, TimeoutError, ValueError) as e:
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        # URLError·TimeoutError·SSL 오류(OSError), 응답을 읽다 끊김(RemoteDisconnected, IncompleteRead)
         _failed("network", type(e).__name__)
         return None
     if not isinstance(user, dict) or type(user.get("id")) is not int or not isinstance(user.get("login"), str):

@@ -1,5 +1,6 @@
 """api 단위 테스트 (DB 없이). 실제 DB 흐름은 tests/e2e/test_api_contract.py."""
 
+import http.client
 import json
 import logging
 import urllib.error
@@ -280,6 +281,25 @@ def test_github_user_logs_http_status(client, monkeypatch, api_log):
     assert auth.github_user("c") is None
     assert [r.fields for r in api_log] == [{"stage": "http", "reason": 401}]
     assert "gho_secret_token" not in json.dumps([r.fields for r in api_log])
+
+
+@pytest.mark.parametrize("fault", [http.client.RemoteDisconnected("closed"),
+                                   http.client.IncompleteRead(b"x", 10), ConnectionResetError()])
+def test_callback_network_fault_mid_response_is_login_failed(client, monkeypatch, api_log, fault):
+    """GitHub 응답을 읽다 연결이 끊겨도 500이 아니라 /?login=failed, 원인은 예외 이름만 로그."""
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-client-secret")
+
+    def broken(url, data=None, headers=None):
+        raise fault
+
+    monkeypatch.setattr(auth, "_request", broken)
+    location = client.get("/auth/github/login").headers["location"]
+    state = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)["state"][0]
+    response = client.get(f"/auth/github/callback?code=c&state={state}")
+    assert response.status_code == 302 and response.headers["location"] == "/?login=failed"
+    failed = [r.fields for r in api_log if r.getMessage() == "github login failed"]
+    assert failed == [{"stage": "network", "reason": type(fault).__name__}]
 
 
 def test_login_disabled_while_client_secret_is_placeholder(client, monkeypatch):

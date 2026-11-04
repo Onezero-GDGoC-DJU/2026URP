@@ -98,6 +98,9 @@ const STATS_ROLES = ['ADMIN', 'PROFESSOR']
 // /auth/github/callback이 돌려보내는 ?login= 결과 (api app.py)
 const LOGIN_RESULT = new URLSearchParams(window.location.search).get('login')
 
+// GitHub이 Setup URL로 돌려보낼 때 붙이는 값. 표시에만 쓰고 installation_id는 읽지 않는다
+const SETUP_ACTION = new URLSearchParams(window.location.search).get('setup_action')
+
 const EMPTY_BANNER = {
   id: null,
   title: '',
@@ -279,7 +282,7 @@ export default function App() {
   const [adminRepos, setAdminRepos] = useState([])
   const [selectedAdminRepo, setSelectedAdminRepo] = useState('')
   const [adminRepoDetail, setAdminRepoDetail] = useState(null)
-  // 같은 저장소를 다시 누르면 상세를 다시 불러온다 (시연 중 새 활동 확인)
+  // 새로고침 버튼이나 같은 저장소 재클릭: 합계·저장소 표·상세를 다시 불러온다 (시연 중 새 활동 확인)
   const [adminRepoReload, setAdminRepoReload] = useState(0)
   const [adminPrograms, setAdminPrograms] = useState([])
   const [adminTeams, setAdminTeams] = useState([])
@@ -729,7 +732,7 @@ export default function App() {
     if (!STATS_ROLES.includes(role) || isPreview) return
 
     refreshAdmin(role).catch(() => {})
-  }, [role, isPreview])
+  }, [role, isPreview, adminRepoReload])
 
   useEffect(() => {
     if (!STATS_ROLES.includes(role) || isPreview) return
@@ -754,6 +757,7 @@ export default function App() {
     filters.team_id,
     role,
     isPreview,
+    adminRepoReload,
   ])
 
   useEffect(() => {
@@ -1332,6 +1336,29 @@ export default function App() {
   }
 
   function renderInstallDone() {
+    if (SETUP_ACTION === 'request') {
+      return (
+        <>
+          <h1 className="page-title">
+            GitHub App 설치 요청
+          </h1>
+
+          <Panel title="설치 요청을 보냈습니다.">
+            <p>
+              조직 Owner가 승인해야 설치되고, 그때부터 활동이 수집됩니다.
+              팀장이나 조직 Owner에게 승인을 부탁하세요.
+            </p>
+            <button
+              className="primary-button"
+              onClick={() => navigate('/')}
+            >
+              홈으로
+            </button>
+          </Panel>
+        </>
+      )
+    }
+
     return (
       <>
         <h1 className="page-title">
@@ -1342,6 +1369,10 @@ export default function App() {
           <p>
             선택한 저장소의 커밋·PR·이슈 활동이 자동으로 수집됩니다.
             별도로 할 일은 없습니다.
+          </p>
+          <p>
+            Install 대신 Request를 눌렀다면 조직 Owner가 승인한 뒤부터
+            수집됩니다.
           </p>
           <p>
             저장소를 추가하거나 빼려면 GitHub의 Settings →
@@ -1638,8 +1669,15 @@ export default function App() {
       <>
         <h1 className="page-title">
           전체 repo 통계
-          <small>ADMIN</small>
+          <small>{role}</small>
         </h1>
+
+        <button
+          className="secondary-button"
+          onClick={() => setAdminRepoReload((count) => count + 1)}
+        >
+          새로고침
+        </button>
 
         <div className="metric-grid">
           <Metric
