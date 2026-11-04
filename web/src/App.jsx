@@ -73,10 +73,9 @@ const MENUS = {
     ['/teams/public', '다른 팀 현황'],
   ],
   STUDENT: [
-    ['/student', '내 repo 현황'],
-    ['/student/register', 'repo 등록·App 설치'],
-    ['/teams/public', '다른 팀 현황'],
+    ['/my/repos', '내 저장소'],
     ['/guide/install', '설치 가이드'],
+    ['/teams/public', '다른 팀 현황'],
   ],
   ADMIN: [
     ['/admin', '전체 repo 통계'],
@@ -270,6 +269,8 @@ export default function App() {
 
   const [teams, setTeams] = useState([])
   const [programs, setPrograms] = useState([])
+  // 내 저장소 (GET /api/my/repos). null = 아직 안 불러옴
+  const [myRepos, setMyRepos] = useState(null)
   const [installations, setInstallations] = useState([])
   const [installRepos, setInstallRepos] = useState([])
 
@@ -401,8 +402,8 @@ export default function App() {
           window.history.replaceState({}, '', '/admin')
           setPath('/admin')
         } else if (result.user?.role === 'STUDENT') {
-          window.history.replaceState({}, '', '/student')
-          setPath('/student')
+          window.history.replaceState({}, '', '/my/repos')
+          setPath('/my/repos')
         }
       }
 
@@ -450,6 +451,29 @@ export default function App() {
     )
 
     setTeams(details)
+  }
+
+  async function refreshMyRepos() {
+    const [repos, open] = await Promise.all([
+      api('/api/my/repos'),
+      api('/api/programs').catch(() => ({ items: [] })),
+    ])
+    setMyRepos(repos)
+    setPrograms(getItems(open))
+  }
+
+  async function giveConsent() {
+    setBusy(true)
+    setError('')
+
+    try {
+      await api('/api/me/consent', { method: 'POST', csrf })
+      await refreshSession()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function refreshInstallations() {
@@ -661,6 +685,37 @@ export default function App() {
       })
       .catch(() => setPublicTeams([]))
   }, [])
+
+  // 내 저장소 (로그인한 누구나, 학생은 동의 뒤)
+  useEffect(() => {
+    if (
+      path !== '/my/repos' ||
+      !session?.user ||
+      session.consent_required ||
+      isPreview
+    ) {
+      return
+    }
+
+    let cancelled = false
+
+    Promise.all([
+      api('/api/my/repos'),
+      api('/api/programs').catch(() => ({ items: [] })),
+    ])
+      .then(([repos, open]) => {
+        if (cancelled) return
+        setMyRepos(repos)
+        setPrograms(getItems(open))
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err.message)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [path, session, isPreview])
 
   // STUDENT 전용 데이터
   useEffect(() => {
@@ -936,7 +991,7 @@ export default function App() {
                 : navigate(
                     STATS_ROLES.includes(role)
                       ? '/admin'
-                      : '/student'
+                      : '/my/repos'
                   )
             }
           >
@@ -2688,7 +2743,125 @@ export default function App() {
             <p>{content}</p>
           </Panel>
         ))}
+
+        <div className="button-group">
+          <button
+            className="primary-button"
+            disabled={busy}
+            onClick={giveConsent}
+          >
+            동의하고 계속
+          </button>
+          <button
+            className="secondary-button"
+            onClick={logout}
+          >
+            동의하지 않고 로그아웃
+          </button>
+        </div>
       </>
+    )
+  }
+
+  function renderMyRepos() {
+    const items = myRepos?.items || []
+    const open = programs.filter((program) => program.is_open)
+
+    return (
+      <>
+        <h1 className="page-title">내 저장소</h1>
+
+        <Panel
+          title="사업·프로그램 지정"
+          description="GitHub App이 설치된 저장소 중 내 GitHub 계정으로 접근할 수 있는 저장소입니다. 참여하는 사업·프로그램을 고르면 그 프로그램 통계에 들어갑니다."
+          action={
+            <button
+              className="secondary-button"
+              onClick={() => githubLogin('/my/repos')}
+            >
+              목록 새로고침
+            </button>
+          }
+        >
+          {myRepos === null ? (
+            <Empty>불러오는 중...</Empty>
+          ) : items.length === 0 ? (
+            <Empty>
+              App이 설치된 내 저장소가 없습니다. 설치 가이드대로 팀 저장소에 App을 설치한 뒤
+              '목록 새로고침'을 누르세요.
+            </Empty>
+          ) : (
+            <DataTable
+              headers={['저장소', '사업·프로그램', 'Commit', 'PR', 'Issue', '최근 활동']}
+              rows={items.map((repo) => [
+                repo.full_name,
+                <select
+                  key="program"
+                  value={repo.program_id ?? ''}
+                  disabled={busy}
+                  onChange={async (event) => {
+                    const value = event.target.value
+                    const saved = await mutate(
+                      'PATCH',
+                      `/api/my/repos/${encodeURIComponent(repo.repo_id)}`,
+                      { program_id: value ? Number(value) : null },
+                      value
+                        ? `${repo.full_name}을(를) 프로그램에 지정했습니다.`
+                        : `${repo.full_name}의 프로그램 지정을 해제했습니다.`
+                    )
+
+                    if (saved) {
+                      refreshMyRepos().catch((err) => setError(err.message))
+                    }
+                  }}
+                >
+                  <option value="">지정 안 함</option>
+
+                  {repo.program_id &&
+                    !open.some((program) => program.id === repo.program_id) && (
+                      <option value={repo.program_id}>
+                        {repo.program_name} (모집 종료)
+                      </option>
+                    )}
+
+                  {open.map((program) => (
+                    <option key={program.id} value={program.id}>
+                      {program.year} · {program.business} / {program.name}
+                    </option>
+                  ))}
+                </select>,
+                numberOf(repo, 'commits'),
+                numberOf(repo, 'prs'),
+                numberOf(repo, 'issues'),
+                formatDate(repo.last_activity_at),
+              ])}
+            />
+          )}
+
+          {myRepos?.checked_at && (
+            <p className="muted">
+              GitHub에서 확인한 시각: {formatDate(myRepos.checked_at)}. 새로 설치한 저장소가 안 보이면
+              '목록 새로고침'(GitHub 로그인 다시)을 누르세요.
+            </p>
+          )}
+        </Panel>
+      </>
+    )
+  }
+
+  function renderLoginNeeded() {
+    return (
+      <Panel title="GitHub로 로그인하세요.">
+        <p>
+          내 저장소를 보고 사업·프로그램을 지정하려면 GitHub 계정으로 로그인해야 합니다.
+        </p>
+        <button
+          className="primary-button"
+          onClick={() => githubLogin('/my/repos')}
+        >
+          GitHub 로그인
+        </button>
+      </Panel>
     )
   }
 
@@ -2717,6 +2890,10 @@ export default function App() {
     if (path === '/') return renderHome()
 
     if (path === ADMIN_ENTRY) return renderAdminEntry()
+
+    if (path === '/my/repos') {
+      return session?.user ? renderMyRepos() : renderLoginNeeded()
+    }
 
     if (path === '/guide/install') {
       return renderGuide()
@@ -2843,7 +3020,14 @@ export default function App() {
               </span>
             )}
 
-            {role !== 'PUBLIC' && (
+            {role === 'PUBLIC' ? (
+              <button
+                className="primary-button"
+                onClick={() => githubLogin('/my/repos')}
+              >
+                GitHub 로그인
+              </button>
+            ) : (
               <button
                 className="secondary-button"
                 onClick={logout}

@@ -161,4 +161,43 @@ def github_user(code):
     if not isinstance(user, dict) or type(user.get("id")) is not int or not isinstance(user.get("login"), str):
         _failed("user", "unexpected_response")
         return None
-    return {"github_id": user["id"], "login": user["login"]}
+    # 이 사용자가 GitHub에서 실제로 접근할 수 있는 (이 App이 설치된) 저장소. 실패해도 로그인은 된다 (None = 모름)
+    try:
+        repo_ids = accessible_repo_ids(token)
+    except urllib.error.HTTPError as e:
+        _failed("repos_http", e.code)
+        repo_ids = None
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        _failed("repos", type(e).__name__)
+        repo_ids = None
+    return {"github_id": user["id"], "login": user["login"], "repo_ids": repo_ids}
+
+
+MAX_INSTALLATIONS = 50
+MAX_REPO_PAGES = 10
+
+
+def accessible_repo_ids(token):
+    """GET /user/installations → 설치마다 GET /user/installations/{id}/repositories (사용자 토큰).
+    GitHub이 '이 사용자가 읽기 이상 권한이 있는 저장소'만 돌려준다. 저장소 id 목록 (정렬)."""
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    answer = _request("https://api.github.com/user/installations?per_page=100", headers=headers)
+    installations = answer.get("installations") if isinstance(answer, dict) else None
+    if not isinstance(installations, list):
+        raise ValueError("unexpected installations")
+    ids = set()
+    for installation in installations[:MAX_INSTALLATIONS]:
+        installation_id = installation.get("id") if isinstance(installation, dict) else None
+        if type(installation_id) is not int:
+            continue
+        for page in range(1, MAX_REPO_PAGES + 1):
+            answer = _request(f"https://api.github.com/user/installations/{installation_id}/repositories"
+                              f"?per_page=100&page={page}", headers=headers)
+            repos = answer.get("repositories") if isinstance(answer, dict) else None
+            if not isinstance(repos, list):
+                raise ValueError("unexpected repositories")
+            ids.update(repo["id"] for repo in repos if isinstance(repo, dict) and type(repo.get("id")) is int)
+            if len(repos) < 100:
+                break
+    return sorted(ids)

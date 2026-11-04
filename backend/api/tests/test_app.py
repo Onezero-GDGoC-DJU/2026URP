@@ -1,5 +1,6 @@
 """api 단위 테스트 (DB 없이). 실제 DB 흐름은 tests/e2e/test_api_contract.py."""
 
+import contextlib
 import http.client
 import json
 import logging
@@ -447,3 +448,97 @@ def test_public_program_list_needs_login_and_audit_is_admin_only(client, monkeyp
     as_admin(client, monkeypatch, [[{"id": 1, "created_at": T, "actor_login": "example-admin",
                                      "action": "PROGRAM_CREATE", "target": "program:3"}]])
     assert client.get("/api/admin/audit").json()["items"][0]["created_at"] == "2026-11-04T09:00:00+00:00"
+
+
+# ---------------------------------------------------------------------------- 참여자: 동의, 내 저장소
+
+def test_accessible_repo_ids_reads_user_installations(monkeypatch):
+    pages = {
+        "https://api.github.com/user/installations?per_page=100": {"installations": [{"id": 7}, {"id": "x"}, {"id": 8}]},
+        "https://api.github.com/user/installations/7/repositories?per_page=100&page=1":
+            {"repositories": [{"id": i} for i in range(1, 101)]},
+        "https://api.github.com/user/installations/7/repositories?per_page=100&page=2": {"repositories": [{"id": 500}]},
+        "https://api.github.com/user/installations/8/repositories?per_page=100&page=1": {"repositories": [{"id": 3}]},
+    }
+    seen = []
+
+    def fake(url, data=None, headers=None):
+        seen.append(headers["Authorization"])
+        return pages[url]
+
+    monkeypatch.setattr(auth, "_request", fake)
+    ids = auth.accessible_repo_ids("user-token")
+    assert ids == list(range(1, 101)) + [500] and set(seen) == {"Bearer user-token"}
+
+
+def test_login_stores_accessible_repos_and_keeps_old_list_when_github_fails(client, monkeypatch):
+    params = _start_login(client, monkeypatch, "/my/repos")
+    monkeypatch.setattr(auth, "github_user", lambda code: {"github_id": 20000001, "login": "example-student",
+                                                           "repo_ids": [70, 71]})
+    conn = use_db(monkeypatch, FakeConn([{"id": 4, "role": "STUDENT"}], []))
+    conn.results = [[{"id": 4, "role": "STUDENT"}], [], []]  # upsert, DELETE, INSERT
+    conn.transaction = lambda: contextlib.nullcontext()
+    response = client.get(f"/auth/github/callback?code=c&state={params['state'][0]}")
+    assert response.status_code == 302 and response.headers["location"] == "/my/repos"
+    assert conn.params[1:] == [(4,), (4, [70, 71])]  # 지우고 다시 넣는다
+
+    params = _start_login(client, monkeypatch, "/my/repos")
+    monkeypatch.setattr(auth, "github_user", lambda code: {"github_id": 20000001, "login": "example-student",
+                                                           "repo_ids": None})
+    conn = use_db(monkeypatch, FakeConn([{"id": 4, "role": "STUDENT"}], []))
+    client.get(f"/auth/github/callback?code=c&state={params['state'][0]}")
+    assert len(conn.params) == 1  # 저장소 목록을 못 받으면 예전 목록을 그대로 둔다
+
+
+def test_consent_needs_login_and_csrf(client, monkeypatch):
+    use_db(monkeypatch, FakeConn([], []))
+    assert client.post("/api/me/consent").status_code == 401
+    as_admin(client, monkeypatch, [], role="STUDENT")
+    assert client.post("/api/me/consent").json()["error"] == "csrf"
+    conn, csrf = as_admin(client, monkeypatch, [[{"id": 1}]], role="STUDENT")
+    assert client.post("/api/me/consent", headers=csrf).status_code == 204
+    assert conn.params[1] == (1,)
+
+
+def test_my_repos_lists_only_accessible_linked_repos(client, monkeypatch):
+    conn, _ = as_admin(client, monkeypatch, [[{"repo_id": 70, "checked_at": T}],
+                                             [{"repo_id": 70, "full_name": "team-a/app", "program_id": None,
+                                               "program_name": None, "last_activity_at": None}]], role="STUDENT")
+    body = client.get("/api/my/repos").json()
+    assert [item["repo_id"] for item in body["items"]] == [70] and body["checked_at"] == "2026-11-04T09:00:00+00:00"
+    assert conn.params[2]["repo_ids"] == [70] and conn.params[2]["status"] == "LINKED"
+
+    as_admin(client, monkeypatch, [[]], role="STUDENT")
+    assert client.get("/api/my/repos").json() == {"items": [], "checked_at": None}
+
+
+def student(consented=True):
+    return [{**user_row("STUDENT"), "consented_at": T if consented else None}]
+
+
+def test_owner_maps_own_repo_to_an_open_program(client, monkeypatch):
+    conn, csrf = as_admin(client, monkeypatch, [[{"ok": 1}], [{"is_open": True}],
+                                                [{"repo_id": 70, "program_id": 3}], [{"id": 9}]], role="STUDENT")
+    conn.results[0] = student()
+    response = client.patch("/api/my/repos/70", json={"program_id": 3}, headers=csrf)
+    assert response.status_code == 200 and response.json() == {"repo_id": 70, "program_id": 3}
+    assert conn.params[4] == (1, "REPO_PROGRAM_SET", "repo:70 program:3 by:owner")
+
+
+@pytest.mark.parametrize("results, consented, status, code", [
+    ([[]], True, 404, "not_found"),                                   # 내 저장소가 아님
+    ([[{"ok": 1}], [{"is_open": False}]], True, 400, "unknown_program"),  # 모집 종료
+    ([[{"ok": 1}], []], True, 400, "unknown_program"),                # 없는 프로그램
+    ([], False, 403, "consent_required"),                             # 동의 전
+])
+def test_owner_mapping_is_limited(client, monkeypatch, results, consented, status, code):
+    conn, csrf = as_admin(client, monkeypatch, results, role="STUDENT")
+    conn.results[0] = student(consented)
+    response = client.patch("/api/my/repos/70", json={"program_id": 3}, headers=csrf)
+    assert response.status_code == status and response.json()["error"] == code
+
+
+def test_owner_mapping_needs_csrf(client, monkeypatch):
+    conn, _ = as_admin(client, monkeypatch, [], role="STUDENT")
+    conn.results[0] = student()
+    assert client.patch("/api/my/repos/70", json={"program_id": 3}).json()["error"] == "csrf"

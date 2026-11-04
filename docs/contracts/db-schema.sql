@@ -141,3 +141,14 @@ CREATE TABLE programs (
 );
 ALTER TABLE repos ADD COLUMN program_id bigint NULL REFERENCES programs (id);
 CREATE INDEX repos_program_id_idx ON repos (program_id);
+
+-- 사용자별 접근 가능 저장소 (11/4, 참여자가 자기 저장소를 직접 프로그램에 지정)
+-- 로그인할 때 사용자 토큰으로 GET /user/installations, /user/installations/{id}/repositories를 읽어 통째로 바꾼다.
+-- GitHub 사용자 토큰은 저장하지 않는다. repo_id는 아직 repos에 없을 수도 있어 FK를 두지 않는다.
+CREATE TABLE user_repos (
+    user_id    bigint      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    repo_id    bigint      NOT NULL,
+    checked_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, repo_id)
+);
+CREATE INDEX user_repos_repo_id_idx ON user_repos (repo_id);

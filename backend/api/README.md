@@ -46,6 +46,8 @@ IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080
 | `GET/POST /api/admin/programs`, `PATCH /api/admin/programs/{id}` | 사업·프로그램 목록(ADMIN·PROFESSOR), 추가·수정(ADMIN, CSRF). 같은 연도·사업명·프로그램명은 409 |
 | `PATCH /api/admin/repos/{repo_id}` | 저장소를 프로그램에 지정 `{"program_id": 3}` 또는 해제 `null` (ADMIN, CSRF). `/api/admin/repos?program_id=`로 거름 |
 | `GET /api/programs` | 모집 중인 프로그램 (로그인한 사용자) |
+| `POST /api/me/consent` | 수집·공개 범위 안내 동의 (CSRF). 학생은 동의해야 내 저장소를 바꿀 수 있다 |
+| `GET /api/my/repos`, `PATCH /api/my/repos/{repo_id}` | 내 저장소 목록·통계, 모집 중인 프로그램 지정 (CSRF). 로그인할 때 GitHub에서 확인한 접근 가능 저장소(user_repos)만 |
 | `GET /api/admin/audit` | 감사 기록 최근 200건 (ADMIN). 프로그램 추가·수정, 저장소 지정이 남는다 |
 
 - GitHub App 설치 정리: `./sgd app list`(설치된 계정 목록), `./sgd app uninstall <번호>`(App 소유자 권한으로 그 설치 삭제, 계정 이름을 입력해 확인).
@@ -58,6 +60,8 @@ IDE에서 직접 실행할 때: `./sgd up --dev-api` → Caddy가 내 PC의 8080
   `bad_verification_code` = code 만료·재사용. 웹은 `/?login=failed`(실패), `/?login=cancelled`(사용자가 취소)를 안내로 보여 준다
 - App 설정 "Request user authorization (OAuth) during installation"이 켜져 있어 설치 직후 state 없이 callback으로 오면 로그인하지 않고 `/install/complete`로 보낸다
 - PROFESSOR는 `/admin`(통계)만 볼 수 있다. 나머지 `/admin/*` 관리 화면은 ADMIN만
+- 참여자 로그인: 홈 헤더의 "GitHub 로그인" → `/my/repos`. 로그인할 때 사용자 토큰으로 `GET /user/installations`,
+  `/user/installations/{id}/repositories`를 읽어 접근 가능한 저장소를 `user_repos`에 저장한다 (토큰은 저장 안 함). 목록을 바꾸려면 다시 로그인
 - **운영자 로그인 주소는 `/oz-7k2m9x`** (web `ADMIN_ENTRY`). 메뉴와 공개 화면에는 로그인 버튼이 없고, 운영자가 아닌 사람에게는 `/admin`도 "페이지를 찾을 수 없습니다"로 보인다.
   주소를 숨기는 것은 노출을 줄이는 것뿐이고 실제 권한은 서버가 `users.role`로 확인한다. 주소를 바꾸려면 `web/src/App.jsx`의 `ADMIN_ENTRY`만 고치면 된다
 - 로그인할 때 GitHub 계정 선택 화면이 뜬다 (`prompt=select_account`). 다른 GitHub 계정으로 로그인하려면 운영자 로그인 화면의 "다른 계정으로 로그인"을 누른다.
