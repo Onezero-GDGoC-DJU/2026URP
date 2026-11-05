@@ -212,3 +212,12 @@ CREATE TABLE login_attempts (
     at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX login_attempts_ip_at_idx ON login_attempts (ip, at);
+
+-- 운영자 ID 계정 사용 기한과 삭제 (11/5)
+--   - expires_at: 이 시각부터 로그인할 수 없고 쓰던 세션도 끝난다. NULL이면 기한 없음 (최고관리자 계정은 늘 NULL).
+--     최고관리자가 마지막 사용일(한국 시간, 오늘부터 3년 안)을 정하면 그다음 날 0시(Asia/Seoul)가 된다.
+--   - 계정을 지우면 operator_credentials·operator_sessions 행은 지우고, users 행은 audit_logs.actor_user_id가 가리키므로
+--     남긴다: role 'GUEST', login 'deleted:<id>' (운영자 ID·GitHub 로그인에 없는 모양), name·student_id·department NULL, github_id NULL
+--     (로그인할 수 없고 어느 목록에도 안 보임).
+--     지운 ID는 audit_logs(OPERATOR_DELETED, target 'operator:<id> username:<ID>')에 남는다.
+ALTER TABLE operator_credentials ADD COLUMN expires_at timestamptz NULL;

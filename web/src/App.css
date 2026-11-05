@@ -1506,3 +1506,403 @@ h3 {
     border-color: Highlight;
   }
 }
+
+/* ============================================================
+   드롭다운 (직위 선택, 목록 필터): 기본 select 대신 버튼 + 목록
+============================================================ */
+
+/* 직위 색 */
+.tone-navy { --tone-fg: #1d3e68; --tone-bg: #e8eef7; --tone-dot: #33598f; }
+.tone-blue { --tone-fg: #1f56b0; --tone-bg: #eaf2ff; --tone-dot: #2f6fd6; }
+.tone-violet { --tone-fg: #5b3cc4; --tone-bg: #f1edfd; --tone-dot: #7c5cdb; }
+.tone-green { --tone-fg: #1e6f46; --tone-bg: #e6f4ec; --tone-dot: #2f9a62; }
+.tone-gray { --tone-fg: #4f5f74; --tone-bg: #eef1f5; --tone-dot: #8a99ad; }
+
+.role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--tone-bg);
+  color: var(--tone-fg);
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.role-chip::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tone-dot);
+}
+
+.dropdown {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+
+.dropdown-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px 8px 14px;
+  background: #fff;
+  border: 1px solid #d7e1ef;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(18, 52, 100, 0.04);
+  color: #203650;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.dropdown-button:hover:not(:disabled) {
+  background: #f9fbff;
+  border-color: #adc5e9;
+}
+
+.dropdown-button[aria-expanded='true'] {
+  border-color: #2157b0;
+  box-shadow: 0 0 0 3px rgba(33, 87, 176, 0.14);
+}
+
+.dropdown-button:focus-visible {
+  outline: 2px solid #2157b0;
+  outline-offset: 2px;
+}
+
+.dropdown-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dropdown-chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: #6b7f99;
+  transition: transform 0.15s ease;
+}
+
+.dropdown-button[aria-expanded='true'] .dropdown-chevron {
+  color: #2157b0;
+  transform: rotate(180deg);
+}
+
+/* 표 안: 직위 색 알약 모양 */
+.dropdown-compact .dropdown-button {
+  min-height: 32px;
+  padding: 4px 8px 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.dropdown-compact .dropdown-button.has-tone {
+  background: var(--tone-bg);
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--tone-fg);
+}
+
+.dropdown-compact .dropdown-button.has-tone:hover:not(:disabled) {
+  border-color: var(--tone-dot);
+}
+
+.dropdown-compact .dropdown-button.has-tone .dropdown-chevron {
+  color: var(--tone-fg);
+}
+
+.dropdown-list {
+  position: fixed;
+  z-index: 1000;
+  max-height: 320px;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  list-style: none;
+  background: #fff;
+  border: 1px solid #dbe3ee;
+  border-radius: 12px;
+  box-shadow: 0 14px 34px rgba(18, 52, 100, 0.16), 0 2px 6px rgba(18, 52, 100, 0.08);
+  outline: none;
+}
+
+.dropdown-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  color: #203650;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* 고를 옵션: 왼쪽 막대로 분명하게 (배경만으로는 흰 바탕 대비가 낮다) */
+.dropdown-option.is-active {
+  background: #e3ecfb;
+  box-shadow: inset 3px 0 0 #2157b0;
+}
+
+.dropdown-option[aria-selected='true'] {
+  color: #1d3e68;
+  font-weight: 800;
+}
+
+.dropdown-option-label {
+  flex: 1 1 auto;
+}
+
+.dropdown-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tone-dot, #8a99ad);
+}
+
+.dropdown-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: #2157b0;
+}
+
+/* 폼 안의 드롭다운 칸 (라벨 + 드롭다운) */
+.form-grid .form-field {
+  flex: 1 1 170px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: #546b88;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.form-grid .form-field .dropdown {
+  width: 100%;
+}
+
+.form-grid .form-field .dropdown-button {
+  min-height: 43px;
+  border-radius: 8px;
+}
+
+/* ============================================================
+   목록 도구 (검색·필터·건수), 정렬 머리글, 표 안 편집
+============================================================ */
+
+.list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.list-search {
+  position: relative;
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+
+.list-search svg {
+  position: absolute;
+  top: 50%;
+  left: 13px;
+  width: 16px;
+  height: 16px;
+  color: #8093ab;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.list-search input {
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 12px 9px 37px;
+  background: #fff;
+  border: 1px solid #d7e1ef;
+  border-radius: 10px;
+  color: #203650;
+  font-size: 13px;
+}
+
+.list-search input::placeholder {
+  color: #7d8fa6;
+}
+
+.list-search input:focus {
+  border-color: #2157b0;
+  outline: 2px solid #a9c8f5;
+}
+
+.list-toolbar .dropdown {
+  flex: 0 0 auto;
+  min-width: 150px;
+}
+
+.list-count {
+  margin-left: auto;
+  color: #546b88;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.sort-button:focus-visible {
+  outline: 2px solid #2157b0;
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.sort-icon {
+  width: 11px;
+  height: 11px;
+}
+
+.sort-icon path {
+  fill: #b5c2d3;
+}
+
+th[aria-sort='ascending'] .sort-up,
+th[aria-sort='descending'] .sort-down {
+  fill: #2157b0;
+}
+
+.data-table tr.is-editing td {
+  background: #f7faff;
+}
+
+.cell-input {
+  width: 100%;
+  min-width: 96px;
+  min-height: 34px;
+  padding: 6px 9px;
+  background: #fff;
+  border: 1px solid #c9d6e8;
+  border-radius: 7px;
+  color: #203650;
+  font: inherit;
+  font-size: 13px;
+}
+
+.cell-input:focus {
+  border-color: #2157b0;
+  outline: 2px solid #a9c8f5;
+}
+
+.small-button {
+  min-height: 32px;
+  padding: 6px 11px;
+  font-size: 12px;
+}
+
+.inline-edit,
+.inline-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-edit .cell-input {
+  width: auto;
+  min-width: 140px;
+}
+
+.inline-confirm span {
+  color: #b83f50;
+  font-weight: 700;
+}
+
+.muted {
+  color: #5f7390;
+}
+
+@media (max-width: 700px) {
+  .list-search {
+    max-width: none;
+  }
+
+  .list-toolbar .dropdown {
+    flex: 1 1 140px;
+  }
+
+  .list-count {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dropdown-button,
+  .dropdown-chevron {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .dropdown-option.is-active,
+  .dropdown-option[aria-selected='true'] {
+    outline: 1px solid Highlight;
+  }
+}
+
+/* 운영자 계정 표: 짧은 칸은 줄바꿈하지 않는다 (관리 버튼 칸만 줄바꿈) */
+.operator-list .data-table td:not(:last-child) {
+  white-space: nowrap;
+}
+
+.operator-list .inline-edit {
+  flex-wrap: nowrap;
+}
+
+/* 표 안 편집 오류 (그 행 바로 아래) */
+.data-table tr.row-error td {
+  padding-top: 0;
+  background: #f7faff;
+}
+
+.data-table tr.row-error p {
+  margin: 0;
+  padding: 10px 14px;
+  background: #fff1f2;
+  border: 1px solid #f3cfd5;
+  border-radius: 8px;
+  color: #b83f50;
+  font-size: 13px;
+}
+
+@media (max-width: 700px) {
+  .form-grid .form-field {
+    width: 100%;
+    flex: auto;
+  }
+}

@@ -1,5 +1,7 @@
 """운영자 비밀번호·OTP 순수 함수 (DB 없이)."""
 
+from datetime import date, datetime, timezone
+
 import pytest
 
 from backend.api import operators
@@ -62,3 +64,16 @@ def test_otpauth_uri_and_username_rule():
     uri = operators.otpauth_uri("superadmin", "ABC")
     assert uri.startswith("otpauth://totp/student-github-dashboard%3Asuperadmin?") and "secret=ABC" in uri
     assert operators.username_ok("sw-admin.01") and not operators.username_ok("Admin") and not operators.username_ok("ab")
+
+
+def test_expiry_is_the_next_midnight_in_korea_within_three_years():
+    late = datetime(2026, 11, 5, 14, 59, 59, tzinfo=timezone.utc)  # 한국 11/5 23:59:59
+    assert operators.expiry_at(date(2026, 11, 5), now=late) == datetime(2026, 11, 5, 15, 0, tzinfo=timezone.utc)
+    assert operators.expiry_at(date(2026, 11, 4), now=late) is None  # 어제
+    midnight = datetime(2026, 11, 5, 15, 0, tzinfo=timezone.utc)  # 한국 11/6 0시: 이제 11/5는 어제
+    assert operators.expiry_at(date(2026, 11, 5), now=midnight) is None
+    assert operators.expiry_at(date(2029, 11, 6), now=midnight) == datetime(2029, 11, 6, 15, 0, tzinfo=timezone.utc)
+    assert operators.expiry_at(date(2029, 11, 7), now=midnight) is None  # 3년 넘음
+    leap = datetime(2028, 2, 29, 3, 0, tzinfo=timezone.utc)
+    assert operators.expiry_at(date(2031, 2, 28), now=leap) is not None
+    assert operators.expiry_at(date(2031, 3, 1), now=leap) is None

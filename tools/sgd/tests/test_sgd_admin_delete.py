@@ -113,3 +113,33 @@ def test_a_wrong_confirmation_cancels(db, monkeypatch):
     monkeypatch.setattr(admin, "ask", lambda prompt, default=None: "LiU-SKY")
     admin.delete(TARGET, "LiU-SKY")
     assert one(db, "SELECT count(*) FROM users WHERE id = %s", (me,)) == 0
+
+
+def test_deleted_operator_rows_are_not_admins_and_cannot_be_reset(db):
+    me = add_user(db, "LiU-SKY", "ADMIN", 1001)
+    with db() as conn:  # 웹에서 지운 운영자 ID 계정 (DELETE /api/admin/operators/{id}): 감사 기록 때문에 남긴 빈 행
+        conn.execute("INSERT INTO users (github_id, login, role) VALUES (NULL, 'deleted:77', 'GUEST')")
+    with pytest.raises(Abort):
+        admin.delete(TARGET, "LiU-SKY", auto_yes=True)  # 빈 행은 관리자로 치지 않는다
+    with pytest.raises(Abort):
+        admin.reset(TARGET, "deleted:77")  # 로그인 정보가 없으니 되살릴 수 없다
+    with pytest.raises(Abort):
+        admin.delete(TARGET, "deleted:77", auto_yes=True)  # GitHub 계정이 아니다
+    assert one(db, "SELECT count(*) FROM users WHERE id = %s", (me,)) == 1
+
+
+def test_reset_warns_when_the_account_is_past_its_expiry(db, capsys):
+    uid = add_user(db, "prof-lee", "PROFESSOR", None)
+    with db() as conn:
+        conn.execute("""INSERT INTO operator_credentials (user_id, username, password_hash, must_change_password,
+                                                          expires_at)
+                        VALUES (%s, 'prof-lee', 'x', false, now() - interval '1 day')""", (uid,))
+    admin.reset(TARGET, "prof-lee")
+    out = capsys.readouterr().out
+    assert "사용 기한이 지났습니다" in out and "비활성" not in out
+    # 비밀번호는 새로 발급하지만 기한은 그대로 (다시 쓰게 하는 것은 최고관리자)
+    assert one(db, "SELECT must_change_password AND expires_at < now() FROM operator_credentials") is True
+    with db() as conn:
+        conn.execute("UPDATE operator_credentials SET expires_at = now() + interval '1 day'")
+    admin.reset(TARGET, "prof-lee")
+    assert "사용 기한" not in capsys.readouterr().out
