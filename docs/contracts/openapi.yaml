@@ -107,7 +107,7 @@ paths:
           description: 로그인 후 돌아갈 SPA 경로. 같은 사이트 상대경로(`/`로 시작)만 허용
           schema: { type: string }
       responses:
-        "302": { description: "https://github.com/login/oauth/authorize?... 로 이동" }
+        "302": { description: "https://github.com/login/oauth/authorize?... 로 이동. GitHub 로그인을 쓸 수 없으면 next?login=failed 로 이동" }
 
   /auth/github/callback:
     get:
@@ -122,8 +122,7 @@ paths:
         - { name: code, in: query, required: true, schema: { type: string } }
         - { name: state, in: query, required: true, schema: { type: string } }
       responses:
-        "302": { description: "next 또는 / 로 이동" }
-        "400": { $ref: "#/components/responses/BadRequest" }
+        "302": { description: "next 또는 / 로 이동. 실패하면 ?login=failed, 취소하면 ?login=cancelled 를 붙인다 (state가 맞지 않을 때 포함)" }
 
   /auth/logout:
     post:
@@ -807,22 +806,7 @@ paths:
                 properties:
                   items:
                     type: array
-                    items:
-                      type: object
-                      required: [id, login, name, student_id, department, role, registered_at, repos]
-                      properties:
-                        id: { type: integer, format: int64 }
-                        login: { type: string }
-                        name: { type: [string, "null"] }
-                        student_id: { type: [string, "null"] }
-                        department: { type: [string, "null"] }
-                        role: { type: string, enum: [SUPER_ADMIN, ADMIN, PROFESSOR, STUDENT, GUEST] }
-                        role_options:
-                          type: array
-                          description: 이 요청자가 이 계정에 줄 수 있는 직위 (못 바꾸면 빈 배열)
-                          items: { $ref: "#/components/schemas/Role" }
-                        registered_at: { type: [string, "null"], format: date-time }
-                        repos: { type: integer, description: GitHub에서 접근할 수 있는 수집 중 저장소 수 }
+                    items: { $ref: "#/components/schemas/AdminUser" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
@@ -832,7 +816,7 @@ paths:
       x-stage: P1
       summary: 운영자 ID 로그인 1단계 (ID/PW). 다음 단계와 그 단계의 CSRF 토큰, admin_session 쿠키를 준다
       description: |
-        실패는 이유(없는 ID, 틀린 비밀번호, 잠김, 비활성)와 상관없이 401 `invalid_credentials` 하나다. 비밀번호를 연속 5번 틀리면
+        실패는 이유(없는 ID, 틀린 비밀번호, 잠김, 비활성, 사용 기한 지남)와 상관없이 401 `invalid_credentials` 하나다. 비밀번호를 연속 5번 틀리면
         15분 잠금 (잠긴 동안에도 같은 401, 진짜 비밀번호와 비교하지 않음). OTP 실패는 따로 세며 비밀번호가 맞아도 줄지 않는다.
         한 IP(CloudFront-Viewer-Address, IPv6는 /64)에서 15분에 20번 넘게 시도하면 429. 임시 비밀번호가 만료되면 401 `temp_password_expired`.
         다음 단계: PASSWORD_CHANGE(임시 비밀번호) → OTP_SETUP(처음) 또는 OTP → ACTIVE. 단계 세션은 15분, 다른 API에는 못 쓴다.
@@ -947,7 +931,16 @@ paths:
     patch:
       tags: [admin]
       x-stage: P1
-      summary: GitHub 계정 직위 변경 (최고관리자·관리자). 관리자까지 줄 수 있고, 최고관리자 계정과 자기 자신은 못 바꾼다. audit ROLE_CHANGED
+      summary: GitHub 계정의 직위·이름·학과·학번 수정 (최고관리자·관리자). audit ROLE_CHANGED, PROFILE_EDITED
+      description: |
+        보낸 키만 보고, 지금 값과 같은 키는 바꾸지 않는다 (바뀌는 것이 없으면 감사 기록 없이 200). 빈 본문은 400 `invalid_request`.
+        직위와 가입 정보를 함께 보내면 한 번에 바뀐다.
+        - 직위: 관리자까지 줄 수 있고, 최고관리자 계정과 자기 자신은 못 바꾼다 (목록의 `role_options`). 아니면 403
+        - 이름·학과·학번: 최고관리자 계정은 못 고친다 (목록의 `profile_editable`, 자기 정보는 고칠 수 있다). 아니면 403.
+          `student_id: null`이면 학번을 지운다. 학번이 이미 다른 계정에 있으면 409 `duplicate_student_id`
+        - 감사 기록: 직위는 ROLE_CHANGED `user:<id> <전>-><후>`, 가입 정보는 PROFILE_EDITED `user:<id> <고친 항목 이름, 쉼표로>`
+          (예: `user:12 name,student_id`. 값은 남기지 않는다)
+        운영자 ID 계정은 404 (/api/admin/operators에서 관리).
       security: [{ session: [] }]
       parameters:
         - { name: user_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
@@ -958,14 +951,27 @@ paths:
           application/json:
             schema:
               type: object
-              required: [role]
+              minProperties: 1
               properties:
                 role: { $ref: "#/components/schemas/Role" }
+                name: { type: string, minLength: 1, maxLength: 50, description: 앞뒤 공백은 지운다 }
+                department: { type: string, minLength: 1, maxLength: 50, description: 앞뒤 공백은 지운다 }
+                student_id: { type: [string, "null"], pattern: "^[0-9]{6,12}$", description: "앞뒤 공백은 지운다. null이면 학번을 지운다" }
       responses:
-        "200": { description: 바뀜, content: { application/json: { schema: { type: object, properties: { id: { type: integer }, role: { $ref: "#/components/schemas/Role" } } } } } }
+        "200":
+          description: 바뀐 뒤의 목록 한 행 (GET /api/admin/users 항목과 같은 모양)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: "#/components/schemas/AdminUser" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: 이미 가입된 학번, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 
   /api/admin/operators:
     get:
@@ -989,6 +995,10 @@ paths:
       tags: [admin]
       x-stage: P1
       summary: 관리자·교수 ID 계정 만들기 (최고관리자). 임시 비밀번호(72시간)를 이 응답에서만 준다. audit OPERATOR_CREATED
+      description: |
+        `expires_on`은 마지막 사용일(한국 시간)이다. 그다음 날 0시(Asia/Seoul)부터 로그인할 수 없고 쓰던 세션도 끝난다 (`expires_at`).
+        오늘부터 3년 안이 아니면 400 `invalid_expiry`, 날짜 형식이 아니면 400 `invalid_request`.
+        감사 기록 target: `operator:<id> role:<직위> expires:<YYYY-MM-DD|none>`.
       security: [{ session: [] }]
       parameters: [{ $ref: "#/components/parameters/Csrf" }]
       requestBody:
@@ -1002,6 +1012,7 @@ paths:
                 username: { type: string, pattern: "^[a-z][a-z0-9._-]{3,31}$" }
                 name: { type: string, minLength: 1, maxLength: 50 }
                 role: { type: string, enum: [ADMIN, PROFESSOR] }
+                expires_on: { type: [string, "null"], format: date, description: "마지막 사용일 YYYY-MM-DD (한국 시간, 오늘부터 3년 안). 없거나 null이면 기한 없음" }
       responses:
         "201":
           description: 만듦
@@ -1021,7 +1032,10 @@ paths:
     patch:
       tags: [admin]
       x-stage: P1
-      summary: 운영자 ID 계정 직위(관리자↔교수)·이름·비활성화 (최고관리자). 자기 자신과 최고관리자 계정은 안 됨. 바뀌면 그 계정 세션이 끝난다
+      summary: 운영자 ID 계정 직위(관리자↔교수)·이름·비활성화·사용 기한 (최고관리자). 자기 자신과 최고관리자 계정은 안 됨. 직위가 바뀌거나 비활성화하면 그 계정 세션이 끝난다
+      description: |
+        `expires_on`은 보낸 경우만 바꾼다: 날짜(마지막 사용일, 오늘부터 3년 안. 아니면 400 `invalid_expiry`)면 그날까지, null이면 기한 없음.
+        기한이 지난 계정도 날짜를 늘리면 다시 로그인할 수 있다. 감사 기록 OPERATOR_UPDATED target에 `expires:<YYYY-MM-DD|none>`이 붙는다.
       security: [{ session: [] }]
       parameters:
         - { name: user_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
@@ -1036,8 +1050,27 @@ paths:
                 role: { type: string, enum: [ADMIN, PROFESSOR] }
                 name: { type: string, minLength: 1, maxLength: 50 }
                 disabled: { type: boolean }
+                expires_on: { type: [string, "null"], format: date, description: "마지막 사용일 YYYY-MM-DD (한국 시간). null이면 기한 없음" }
       responses:
         "200": { description: 바뀜, content: { application/json: { schema: { type: object, properties: { item: { $ref: "#/components/schemas/Operator" } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [admin]
+      x-stage: P1
+      summary: 운영자 ID 계정 삭제 (최고관리자). 자기 자신과 최고관리자 계정은 안 됨. audit OPERATOR_DELETED
+      description: |
+        로그인 정보와 세션을 지운다 (바로 로그인할 수 없음). users 행은 감사 기록이 가리키므로 남기고 빈 행으로 바꾼다
+        (직위 GUEST, login `deleted:<id>`, 이름 없음): 어느 목록에도 나오지 않고 로그인할 수 없다. 감사 기록의 actor_login은 `deleted:<id>`.
+        지운 ID는 감사 기록 target `operator:<id> username:<ID>`에 남고, 같은 ID로 새 계정을 만들 수 있다. 운영자 ID 계정이 아니면 404.
+      security: [{ session: [] }]
+      parameters:
+        - { name: user_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+        - { $ref: "#/components/parameters/Csrf" }
+      responses:
+        "204": { description: 지움 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -1358,9 +1391,28 @@ components:
         prs: { type: integer, minimum: 0 }
         issues: { type: integer, minimum: 0 }
 
+    AdminUser:
+      description: 참여자(GitHub 계정) 목록 한 행. GET /api/admin/users 항목이자 PATCH /api/admin/users/{user_id} 응답의 item
+      type: object
+      required: [id, login, name, student_id, department, role, registered_at, repos, role_options, profile_editable]
+      properties:
+        id: { type: integer, format: int64 }
+        login: { type: string }
+        name: { type: [string, "null"] }
+        student_id: { type: [string, "null"] }
+        department: { type: [string, "null"] }
+        role: { $ref: "#/components/schemas/Role" }
+        role_options:
+          type: array
+          description: 이 요청자가 이 계정에 줄 수 있는 직위 (못 바꾸면 빈 배열)
+          items: { $ref: "#/components/schemas/Role" }
+        profile_editable: { type: boolean, description: "이 요청자가 이름·학과·학번을 고칠 수 있는지 (최고관리자·관리자만, 최고관리자 계정은 안 됨, 자기 정보는 됨)" }
+        registered_at: { type: [string, "null"], format: date-time }
+        repos: { type: integer, description: GitHub에서 접근할 수 있는 수집 중 저장소 수 }
+
     Operator:
       type: object
-      required: [id, username, name, role, must_change_password, otp_enabled, locked, disabled]
+      required: [id, username, name, role, must_change_password, otp_enabled, locked, disabled, expires_at, expired]
       properties:
         id: { type: integer, format: int64 }
         username: { type: string }
@@ -1371,6 +1423,8 @@ components:
         otp_enabled: { type: boolean }
         locked: { type: [boolean, "null"] }
         disabled: { type: boolean }
+        expires_at: { type: [string, "null"], format: date-time, description: "이 시각부터 로그인할 수 없다 (마지막 사용일 다음 날 0시, 한국 시간). null이면 기한 없음" }
+        expired: { type: boolean, description: 사용 기한이 지났는지 }
         last_login_at: { type: [string, "null"], format: date-time }
         created_at: { type: string, format: date-time }
     Program:

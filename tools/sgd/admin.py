@@ -91,7 +91,7 @@ def delete(target, login, auto_yes=False):
                (SELECT count(*) FROM users o WHERE o.role IN ('SUPER_ADMIN', 'ADMIN') AND o.id <> u.id)
         FROM users u WHERE lower(u.login) = lower('{login}') AND u.github_id IS NOT NULL""")
     if not found:
-        raise Abort(f"가입한 GitHub 계정 중에 없음: {login} (운영자 ID 계정은 최고관리자가 '운영자 계정'에서 비활성화)")
+        raise Abort(f"가입한 GitHub 계정 중에 없음: {login} (운영자 ID 계정은 최고관리자가 '운영자 계정'에서 비활성화·삭제)")
     if len(found) > 1:
         raise Abort(f"같은 로그인의 계정이 여러 개입니다 (id {', '.join(r[0] for r in found)})")
     user_id, name, role, repos, logs, admins = found[0]
@@ -176,15 +176,19 @@ def reset(target, username):
                           temp_password_expires_at = now() + interval '72 hours', totp_secret = NULL,
                           totp_enabled_at = NULL, totp_last_step = NULL, failed_attempts = 0,
                           otp_failed_attempts = 0, locked_until = NULL
-                   WHERE username = {_sql_text(username)} RETURNING user_id, disabled_at IS NOT NULL AS disabled),
+                   WHERE username = {_sql_text(username)}
+                   RETURNING user_id, disabled_at IS NOT NULL AS disabled,
+                             (expires_at IS NOT NULL AND expires_at <= now()) AS expired),
              s AS (DELETE FROM operator_sessions WHERE user_id IN (SELECT user_id FROM c) RETURNING user_id),
              a AS (INSERT INTO audit_logs (actor_user_id, action, target)
                    SELECT NULL, 'OPERATOR_RESET_BY_SGD', 'operator:' || user_id FROM c RETURNING id)
-        SELECT user_id, disabled FROM c""")
+        SELECT user_id, disabled, expired FROM c""")
     if not rows:
         raise Abort(f"운영자 ID 계정 없음: {username}")
     if rows[0][1] in ("t", "True", True):
         warn("이 계정은 비활성 상태입니다. 다시 쓰게 하려면 최고관리자가 '운영자 계정'에서 활성화하세요")
+    if rows[0][2] in ("t", "True", True):
+        warn("이 계정은 사용 기한이 지났습니다. 다시 쓰게 하려면 최고관리자가 '운영자 계정'에서 만료일을 늘리거나 없애세요")
     _print_temp(username, password)
 
 

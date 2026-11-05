@@ -17,6 +17,7 @@ import struct
 import threading
 import time
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 
 LOCK_AFTER = 5                 # 연속 실패 5번이면
 LOCK_SECONDS = 15 * 60         # 15분 잠금
@@ -26,6 +27,8 @@ SESSION_SECONDS = 8 * 3600     # 로그인 8시간 뒤 끝
 IDLE_SECONDS = 30 * 60         # 30분 동안 요청이 없으면 끝
 PENDING_SECONDS = 15 * 60      # 비밀번호 변경·OTP 단계는 15분 안에 끝내야 함
 TEMP_PASSWORD_SECONDS = 72 * 3600
+EXPIRY_YEARS = 3               # 계정 사용 기한은 오늘부터 3년 안
+KST = timezone(timedelta(hours=9))  # 한국 시간 (서머타임 없음)
 USERNAME_RE = re.compile(r"^[a-z][a-z0-9._-]{3,31}$")
 ISSUER = "student-github-dashboard"
 
@@ -79,7 +82,7 @@ def password_problems(password, username, current_hash=None):
     if username and username.lower() in password.lower():
         problems.append("비밀번호에 ID를 넣을 수 없습니다.")
     if re.search(r"(.)\1\1\1", password):
-        problems.append("같은 문자를 4번 넘게 이어 쓸 수 없습니다.")
+        problems.append("같은 문자를 4번 이상 이어 쓸 수 없습니다.")
     if password.lower() in COMMON:
         problems.append("너무 흔한 비밀번호입니다.")
     if current_hash and verify_password(password, current_hash):
@@ -171,6 +174,20 @@ def token_hash(token):
 
 def username_ok(username):
     return isinstance(username, str) and bool(USERNAME_RE.fullmatch(username))
+
+
+def expiry_at(last_day, now=None):
+    """계정 사용 기한: 마지막 사용일(한국 시간 날짜) → 그다음 날 0시(KST). 이 시각부터 로그인할 수 없다.
+    마지막 사용일이 오늘(한국 시간)부터 3년 안이 아니면 None."""
+    today = (now or datetime.now(timezone.utc)).astimezone(KST).date()
+    try:
+        limit = today.replace(year=today.year + EXPIRY_YEARS)
+    except ValueError:  # 2월 29일
+        limit = today.replace(year=today.year + EXPIRY_YEARS, day=28)
+    if not today <= last_day <= limit:
+        return None
+    end = last_day + timedelta(days=1)
+    return datetime(end.year, end.month, end.day, tzinfo=KST)
 
 
 def alphabet_ok(password):

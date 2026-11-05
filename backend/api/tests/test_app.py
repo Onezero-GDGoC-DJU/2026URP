@@ -140,7 +140,8 @@ def login_as(client, monkeypatch, role="ADMIN"):
 
 
 def test_login_disabled_without_github_client(client):
-    assert client.get("/auth/github/login").json()["error"] == "github_disabled"
+    response = client.get("/auth/github/login?next=/my/repos")  # JSON 대신 시작한 화면으로 (?login=failed)
+    assert response.status_code == 302 and response.headers["location"] == "/my/repos?login=failed"
 
 
 def test_login_redirects_to_github_and_callback_sets_session(client, monkeypatch):
@@ -153,7 +154,8 @@ def test_login_redirects_to_github_and_callback_sets_session(client, monkeypatch
     assert location.netloc == "github.com" and params["client_id"] == ["Iv-test"]
     assert params["redirect_uri"] == ["http://localhost:8000/auth/github/callback"]
 
-    assert client.get("/auth/github/callback?code=c&state=wrong").status_code == 400
+    wrong = client.get("/auth/github/callback?code=c&state=wrong")
+    assert wrong.status_code == 302 and wrong.headers["location"] == "/admin?login=failed"
     monkeypatch.setattr(auth, "github_user", lambda code: {"github_id": 20000001, "login": "example-admin"})
     conn = use_db(monkeypatch, FakeConn([{"id": 1, "role": "ADMIN"}], []))
     response = client.get(f"/auth/github/callback?code=c&state={params['state'][0]}")
@@ -343,7 +345,8 @@ def test_with_login_result_keeps_existing_query():
 def test_login_disabled_while_client_secret_is_placeholder(client, monkeypatch):
     monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv-test")
     monkeypatch.setenv("GITHUB_CLIENT_SECRET", "CHANGE_ME")
-    assert client.get("/auth/github/login").json()["error"] == "github_disabled"
+    response = client.get("/auth/github/login")
+    assert response.status_code == 302 and response.headers["location"] == "/?login=failed"
 
 
 # ---------------------------------------------------------------------------- 사업·프로그램
@@ -628,6 +631,15 @@ def test_admin_user_list_is_for_operators_only(client, monkeypatch):
              role="PROFESSOR")
     item = client.get("/api/admin/users").json()["items"][0]
     assert item["name"] == "홍길동" and item["registered_at"] == "2026-11-04T09:00:00+00:00"
+    assert item["role_options"] == [] and item["profile_editable"] is False  # 교수는 보기만
+
+    as_admin(client, monkeypatch, [[{"id": 4, "login": "example-student", "name": "홍길동", "student_id": "20261234",
+                                     "department": "컴퓨터공학과", "role": "STUDENT", "registered_at": T, "repos": 2},
+                                    {"id": 1, "login": "example-admin", "name": None, "student_id": None,
+                                     "department": None, "role": "ADMIN", "registered_at": None, "repos": 0}]])
+    student, me = client.get("/api/admin/users").json()["items"]
+    assert student["role_options"] == list(api.GITHUB_ROLES) and student["profile_editable"] is True
+    assert me["role_options"] == [] and me["profile_editable"] is True  # 자기 직위는 못 바꾸고 정보는 고칠 수 있다
 
 
 def test_repo_detail_shows_signed_up_names(client, monkeypatch):

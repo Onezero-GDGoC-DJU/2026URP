@@ -81,7 +81,7 @@ export async function api(
     })
   } catch {
     throw new Error(
-      'API 서버에 연결할 수 없습니다. 서버 연동 상태를 확인해 주세요.'
+      '서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.'
     )
   }
 
@@ -92,10 +92,14 @@ export async function api(
     const message =
       data.message ||
       (response.status === 401
-        ? 'GitHub 로그인이 필요합니다.'
+        ? '로그인이 필요합니다.'
         : response.status === 403
-          ? '권한 없음'
-          : data.error || `API 오류 (${response.status})`)
+          ? '권한이 없습니다.'
+          : response.status === 404
+            ? '찾을 수 없습니다.'
+            : response.status >= 500
+              ? '일시적인 문제로 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.'
+              : '입력한 내용을 확인해 주세요.')
 
     const error = new Error(message)
     error.status = response.status

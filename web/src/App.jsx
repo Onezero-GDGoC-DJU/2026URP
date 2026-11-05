@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import {
   API_BASE,
@@ -84,23 +84,21 @@ const MENUS = {
     ['/teams/public', '다른 팀 현황'],
   ],
   SUPER_ADMIN: [
-    ['/admin', '전체 repo 통계'],
+    ['/admin', '저장소 통계'],
     ['/admin/users', '참여자'],
     ['/admin/operators', '운영자 계정'],
     ['/admin/programs', '사업·프로그램 관리'],
     ['/admin/audit', '감사 기록'],
   ],
   ADMIN: [
-    ['/admin', '전체 repo 통계'],
+    ['/admin', '저장소 통계'],
     ['/admin/users', '참여자'],
     ['/admin/programs', '사업·프로그램 관리'],
-    ['/admin/approvals', '팀 승인'],
-    ['/admin/banners', '배너 관리'],
     ['/admin/audit', '감사 기록'],
   ],
   // 교수: 관리자와 같되 직위 변경·감사 기록은 없음 (API와 같음)
   PROFESSOR: [
-    ['/admin', '전체 repo 통계'],
+    ['/admin', '저장소 통계'],
     ['/admin/users', '참여자'],
     ['/admin/programs', '사업·프로그램 관리'],
     ['/guide/install', '설치 가이드'],
@@ -134,7 +132,7 @@ const PASSWORD_RULES = [
   '영문 소문자·대문자·숫자·특수문자 중 3가지 이상',
   'ID를 넣지 않기',
   '같은 문자 4번 이상 연속 금지',
-  '지금(임시) 비밀번호와 다르게',
+  '임시 비밀번호와 다르게',
 ]
 
 // 회원가입: 개인정보 수집·이용 동의서 (개인정보 보호법 제15조 제2항의 목적·항목·보유 기간·거부 권리와 불이익).
@@ -287,6 +285,75 @@ const ACTIVITY_KIND = {
   ISSUE: 'Issue',
 }
 
+// 내부 코드값을 화면에 보여 줄 말로
+const TEAM_STATUS = { PENDING: '승인 대기', APPROVED: '승인', REJECTED: '반려' }
+const TEAM_ROLE = { LEADER: '팀장', MEMBER: '팀원' }
+const INSTALL_STATUS = { ACTIVE: '설치됨', SUSPENDED: '일시 중지', REMOVED: '제거됨' }
+const ACCOUNT_TYPE = { User: '개인', Organization: '조직' }
+const REPO_SELECTION = { selected: '선택한 저장소', all: '모든 저장소' }
+const REPO_STATUS = { LINKED: '수집 중', UNLINKED: '제외됨' }
+const ITEM_STATE = { open: '열림', closed: '닫힘', merged: '병합' }
+const AUDIT_ACTIONS = {
+  ADMIN_LOGIN: '운영자 로그인',
+  ADMIN_LOGIN_FAILED: '운영자 로그인 실패',
+  ADMIN_LOCKED: '운영자 계정 잠김',
+  ADMIN_LOGOUT: '운영자 로그아웃',
+  ADMIN_PASSWORD_OK: '비밀번호 확인',
+  ADMIN_OTP_FAILED: 'OTP 실패',
+  OTP_ENROLLED: 'OTP 등록',
+  PASSWORD_CHANGED: '비밀번호 변경',
+  OPERATOR_CREATED: '운영자 계정 생성',
+  OPERATOR_UPDATED: '운영자 계정 변경',
+  OPERATOR_DELETED: '운영자 계정 삭제',
+  OPERATOR_PASSWORD_RESET: '임시 비밀번호 재발급',
+  OPERATOR_OTP_RESET: 'OTP·비밀번호 초기화',
+  OPERATOR_RESET_BY_SGD: '운영자 계정 복구',
+  ROLE_CHANGED: '직위 변경',
+  PROFILE_SET: '가입 정보 저장',
+  PROFILE_EDITED: '가입 정보 수정',
+  USER_DELETED_BY_SGD: '계정 삭제',
+  PROGRAM_CREATE: '프로그램 추가',
+  PROGRAM_UPDATE: '프로그램 수정',
+  REPO_PROGRAM_SET: '저장소 프로그램 지정',
+}
+const AUDIT_FIELDS = { name: '이름', department: '학과', student_id: '학번' }
+
+function labelOf(labels, value) {
+  return labels[value] || value || '-'
+}
+
+// 감사 기록 대상 (예: 'user:12 STUDENT->ADMIN' → '사용자 #12 · 학생 → 관리자')
+function formatAuditTarget(target) {
+  if (!target) return '-'
+  const role = (code) => ROLE_LABELS[code] || code
+  return (
+    target
+      .split(' ')
+      .map((part) => {
+        let match
+        if ((match = /^user:(\d+)$/.exec(part))) return `사용자 #${match[1]}`
+        if ((match = /^operator:(\d+)$/.exec(part))) return `운영자 #${match[1]}`
+        if ((match = /^repo:(\d+)$/.exec(part))) return `저장소 #${match[1]}`
+        if ((match = /^program:(.+)$/.exec(part)))
+          return match[1] === '-' ? '프로그램 지정 해제' : `프로그램 #${match[1]}`
+        if ((match = /^role:(.+)$/.exec(part))) return match[1] === '-' ? '' : `직위 ${role(match[1])}`
+        if ((match = /^([A-Z_]+)->([A-Z_]+)$/.exec(part))) return `${role(match[1])} → ${role(match[2])}`
+        if ((match = /^disabled:(.+)$/.exec(part)))
+          return { True: '비활성화', False: '활성화' }[match[1]] || ''
+        if ((match = /^expires:(.+)$/.exec(part)))
+          return match[1] === 'none' ? '만료일 없음' : `만료일 ${match[1]}`
+        if ((match = /^username:(.+)$/.exec(part))) return `ID ${match[1]}`
+        if (part === 'unknown_id') return '없는 ID'
+        if (/^(next|by):/.test(part)) return ''
+        if (/^[a-z_]+(,[a-z_]+)*$/.test(part))
+          return part.split(',').map((field) => AUDIT_FIELDS[field] || field).join('·')
+        return part
+      })
+      .filter(Boolean)
+      .join(' · ') || '-'
+  )
+}
+
 function Panel({ title, description, action, children }) {
   return (
     <section className="panel">
@@ -299,6 +366,220 @@ function Panel({ title, description, action, children }) {
       </div>
       {children}
     </section>
+  )
+}
+
+// 직위 색 (드롭다운과 표의 직위 표시)
+const ROLE_TONES = {
+  SUPER_ADMIN: 'navy',
+  ADMIN: 'blue',
+  PROFESSOR: 'violet',
+  STUDENT: 'green',
+  GUEST: 'gray',
+}
+const ROLE_ORDER = ['SUPER_ADMIN', 'ADMIN', 'PROFESSOR', 'STUDENT', 'GUEST']
+
+function roleOption(role) {
+  return { value: role, label: ROLE_LABELS[role] || role, tone: ROLE_TONES[role] }
+}
+
+function RoleChip({ role }) {
+  return (
+    <span className={`role-chip tone-${ROLE_TONES[role] || 'gray'}`}>
+      {ROLE_LABELS[role] || role}
+    </span>
+  )
+}
+
+// 한국 시각 기준 날짜 (YYYY-MM-DD)
+function kstDate(time) {
+  return new Date(time + 9 * 3600 * 1000).toISOString().slice(0, 10)
+}
+
+function kstToday() {
+  return kstDate(Date.now())
+}
+
+function kstYearsLater(years) {
+  const [year, month, day] = kstToday().split('-').map(Number)
+  const date = new Date(Date.UTC(year + years, month - 1, day))
+  if (date.getUTCMonth() !== month - 1) date.setUTCDate(0) // 2월 29일 → 2월 28일 (서버와 같은 규칙)
+  return date.toISOString().slice(0, 10)
+}
+
+function isPast(value) {
+  return Boolean(value) && Date.parse(value) <= Date.now()
+}
+
+// 운영자 계정 만료 시각(마지막 날 다음 0시) → 마지막 사용일
+function lastUsableDay(expiresAt) {
+  return expiresAt ? kstDate(Date.parse(expiresAt) - 1) : ''
+}
+
+// 기본 select 대신 쓰는 드롭다운: 버튼 + 목록(listbox). 키보드 ↑ ↓ Home End Enter Space Esc
+function Dropdown({ label, value, options, onChange, disabled = false, compact = false }) {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(0)
+  const [place, setPlace] = useState(null)
+  const buttonRef = useRef(null)
+  const listRef = useRef(null)
+  const id = useId()
+  const selected = options.find((option) => option.value === value)
+  const tone = compact && selected?.tone ? ` tone-${selected.tone} has-tone` : ''
+
+  function show() {
+    if (disabled || options.length === 0) return
+    const rect = buttonRef.current.getBoundingClientRect()
+    const height = Math.min(options.length * 40 + 14, 320)
+    const room = window.innerHeight - rect.bottom
+    const width = Math.max(rect.width, 168)
+    const above = room < height + 8 && rect.top > room
+    setPlace({
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+      minWidth: width,
+      maxHeight: Math.min(320, Math.max(120, (above ? rect.top : room) - 14)),
+      ...(above ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
+    })
+    setActive(Math.max(0, options.findIndex((option) => option.value === value)))
+    setOpen(true)
+  }
+
+  function hide() {
+    setOpen(false)
+    buttonRef.current?.focus()
+  }
+
+  function choose(option) {
+    hide()
+    if (option && option.value !== value) onChange(option.value)
+  }
+
+  useEffect(() => {
+    if (!open) return undefined
+    listRef.current?.focus()
+    const outside = (event) => {
+      if (!listRef.current?.contains(event.target) && !buttonRef.current?.contains(event.target)) {
+        setOpen(false)
+      }
+    }
+    const moved = (event) => {
+      if (event.type === 'scroll' && listRef.current?.contains(event.target)) return
+      const hadFocus = listRef.current?.contains(document.activeElement)
+      setOpen(false)
+      if (hadFocus) buttonRef.current?.focus()
+    }
+    document.addEventListener('pointerdown', outside)
+    window.addEventListener('resize', moved)
+    window.addEventListener('scroll', moved, true)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      window.removeEventListener('resize', moved)
+      window.removeEventListener('scroll', moved, true)
+    }
+  }, [open])
+
+  function onListKey(event) {
+    const last = options.length - 1
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setActive((index) => Math.min(index + 1, last))
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setActive((index) => Math.max(index - 1, 0))
+    } else if (event.key === 'Home' || event.key === 'PageUp') {
+      event.preventDefault()
+      setActive(0)
+    } else if (event.key === 'End' || event.key === 'PageDown') {
+      event.preventDefault()
+      setActive(last)
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      choose(options[active])
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      hide()
+    } else if (event.key === 'Tab') {
+      setOpen(false)
+    }
+  }
+
+  return (
+    <div className={compact ? 'dropdown dropdown-compact' : 'dropdown'}>
+      <button
+        type="button"
+        ref={buttonRef}
+        className={`dropdown-button${tone}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`${label}: ${selected?.label || '선택 안 함'}`}
+        disabled={disabled}
+        onClick={() => (open ? hide() : show())}
+        onKeyDown={(event) => {
+          if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) {
+            event.preventDefault()
+            show()
+          }
+        }}
+      >
+        {selected?.tone && !compact && (
+          <span className={`dropdown-dot tone-${selected.tone}`} aria-hidden="true" />
+        )}
+        <span className="dropdown-value">{selected?.label || '선택'}</span>
+        <svg className="dropdown-chevron" viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="m4 6 4 4 4-4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </button>
+
+      {open && (
+        <ul
+          ref={listRef}
+          className="dropdown-list"
+          role="listbox"
+          tabIndex={-1}
+          aria-label={label}
+          aria-activedescendant={`${id}-${active}`}
+          style={place}
+          onKeyDown={onListKey}
+        >
+          {options.map((option, index) => (
+            <li
+              key={option.value}
+              id={`${id}-${index}`}
+              role="option"
+              aria-selected={option.value === value}
+              className={index === active ? 'dropdown-option is-active' : 'dropdown-option'}
+              onPointerEnter={() => setActive(index)}
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={() => choose(option)}
+            >
+              {option.tone && (
+                <span className={`dropdown-dot tone-${option.tone}`} aria-hidden="true" />
+              )}
+              <span className="dropdown-option-label">{option.label}</span>
+              {option.value === value && (
+                <svg className="dropdown-check" viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M3.5 8.5 6.5 11.5 12.5 4.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 
@@ -354,14 +635,7 @@ function GuideImage({ src, title }) {
     setMissing(false)
   }, [src])
 
-  if (missing) {
-    return (
-      <div className="guide-image-placeholder">
-        <strong>실제 화면 캡처 준비 중</strong>
-        <p>{title}</p>
-      </div>
-    )
-  }
+  if (missing) return null
 
   return (
     <img
@@ -409,12 +683,24 @@ export default function App() {
   })
   // 관리자: 참여자 목록
   const [adminUsers, setAdminUsers] = useState([])
+  // 참여자 목록: 검색, 직위·가입 상태 필터, 정렬, 수정 중인 행
+  const [userQuery, setUserQuery] = useState('')
+  const [userRoleFilter, setUserRoleFilter] = useState('ALL')
+  const [userStatusFilter, setUserStatusFilter] = useState('ALL')
+  const [userSort, setUserSort] = useState({ key: 'registered_at', dir: 'desc' })
+  const [editingUser, setEditingUser] = useState(null)
+  const [editError, setEditError] = useState('')
+  // 행 안 편집·확인을 닫은 뒤 키보드 포커스를 돌려줄 버튼 (data-focus 값)
+  const focusAfterRender = useRef('')
+  // 운영자 계정: 만료일 바꾸기 또는 삭제 확인 중인 행 ({ id, mode, expires_on })
+  const [operatorEdit, setOperatorEdit] = useState(null)
   // 최고관리자: 운영자 ID 계정
   const [operatorAccounts, setOperatorAccounts] = useState([])
   const [operatorForm, setOperatorForm] = useState({
     username: '',
     name: '',
     role: 'ADMIN',
+    expires_on: '',
   })
   // 방금 발급한 임시 비밀번호 (한 번만 보여 줌)
   const [issuedPassword, setIssuedPassword] = useState(null)
@@ -537,6 +823,13 @@ export default function App() {
     )
   }
 
+  useEffect(() => {
+    if (!focusAfterRender.current) return
+    const target = document.querySelector(`[data-focus="${focusAfterRender.current}"]`)
+    focusAfterRender.current = ''
+    target?.focus()
+  })
+
   async function refreshSession() {
     const afterLogin = sessionStorage.getItem(AFTER_LOGIN_KEY)
     sessionStorage.removeItem(AFTER_LOGIN_KEY)
@@ -577,7 +870,7 @@ export default function App() {
       setSession(null)
 
       if (err.status !== 401) {
-        setMessage('로그인 서버 연동 대기 중입니다.')
+        setMessage('로그인 상태를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.')
       }
 
       return null
@@ -632,8 +925,8 @@ export default function App() {
     if (!signupForm.name.trim() || !signupForm.department.trim()) {
       setError(
         !signupForm.name.trim()
-          ? '이름을 입력해 주세요 (공백만으로는 안 됩니다).'
-          : '학과(소속)를 입력해 주세요 (공백만으로는 안 됩니다).'
+          ? '이름을 입력해 주세요.'
+          : '학과(소속)를 입력해 주세요.'
       )
       return
     }
@@ -700,7 +993,7 @@ export default function App() {
           }
         } catch (err) {
           if (err.status === 403) {
-            setError('권한 없음')
+            setError('권한이 없습니다.')
           }
 
           setter(
@@ -798,7 +1091,7 @@ export default function App() {
 
   async function submitAdminPassword() {
     if (adminPassword.next !== adminPassword.confirm) {
-      setError('새 비밀번호 두 칸이 다릅니다.')
+      setError('새 비밀번호가 서로 다릅니다.')
       return
     }
 
@@ -1183,7 +1476,6 @@ export default function App() {
     return (
       <Panel
         title="다른 팀 현황"
-        description="승인된 팀의 주간 활동 합계만 공개됩니다."
       >
         {publicTeams.length > 0 ? (
           <div className="team-grid">
@@ -1209,17 +1501,8 @@ export default function App() {
             ))}
           </div>
         ) : (
-          <Empty>
-            공개된 팀 활동이 없습니다.
-            데이터 연동 후 표시됩니다.
-          </Empty>
+          <Empty>공개된 팀 활동이 없습니다.</Empty>
         )}
-
-        <p className="privacy-note">
-          다른 팀의 저장소 이름, 커밋 제목, GitHub
-          로그인 ID와 비공개 저장소 이름은 공개하지
-          않습니다.
-        </p>
       </Panel>
     )
   }
@@ -1273,7 +1556,7 @@ export default function App() {
           <button onClick={() => navigate('/teams/public')}>
             <span>02</span>
             <strong>다른 팀 현황</strong>
-            <small>승인된 팀의 활동 비교</small>
+            <small>팀별 활동 비교</small>
           </button>
 
           <button
@@ -1365,8 +1648,7 @@ export default function App() {
     return (
       <>
         <h1 className="page-title">
-          내 repo 현황
-          <small>STUDENT</small>
+          내 팀 현황
         </h1>
 
         <div className="metric-grid">
@@ -1386,7 +1668,6 @@ export default function App() {
 
         <Panel
           title="내 팀과 프로젝트"
-          description="내가 속한 팀의 프로젝트를 확인합니다."
           action={
             <button
               className="primary-button"
@@ -1394,7 +1675,7 @@ export default function App() {
                 navigate('/student/register')
               }
             >
-              repo 등록
+              저장소 등록
             </button>
           }
         >
@@ -1403,7 +1684,7 @@ export default function App() {
               <div>
                 <strong>{team.name}</strong>
                 <small>
-                  {team.status} · {team.my_role}
+                  {labelOf(TEAM_STATUS, team.status)} · {labelOf(TEAM_ROLE, team.my_role)}
                 </small>
               </div>
 
@@ -1442,8 +1723,7 @@ export default function App() {
 
           {myTeams.length === 0 && (
             <Empty>
-              소속 팀이 없습니다.
-              repo 등록에서 팀을 만들어 주세요.
+              소속 팀이 없습니다. 저장소 등록에서 팀을 만들어 주세요.
             </Empty>
           )}
         </Panel>
@@ -1455,17 +1735,12 @@ export default function App() {
     return (
       <>
         <h1 className="page-title">
-          repo 등록 · GitHub App 설치
+          저장소 등록
         </h1>
-
-        <p className="privacy-note">
-          팀 만들기 → 프로젝트 만들기 → App 설치
-          → 설치된 repo 선택
-        </p>
 
         <Panel
           title="1. 팀 만들기"
-          description="새 팀은 승인 전(PENDING) 상태로 만들어집니다."
+          description="관리자가 승인하면 공개 화면에 나옵니다."
         >
           <form
             className="form-grid"
@@ -1622,8 +1897,7 @@ export default function App() {
         </Panel>
 
         <Panel
-          title="4. 설치된 repo 선택"
-          description="서버가 확인한 설치 정보만 사용할 수 있습니다."
+          title="4. 저장소 선택"
         >
           <div className="form-grid">
             <label>
@@ -1665,8 +1939,7 @@ export default function App() {
                     key={item.installation_id}
                     value={item.installation_id}
                   >
-                    {item.account_login} ·
-                    {item.status}
+                    {item.account_login} · {labelOf(INSTALL_STATUS, item.status)}
                   </option>
                 ))}
               </select>
@@ -1720,7 +1993,7 @@ export default function App() {
                         Number(selectedInstallation),
                       repo_id: repo.repo_id,
                     },
-                    'repo가 등록되었습니다.'
+                    '저장소가 등록되었습니다.'
                   )
                 }
               >
@@ -1749,8 +2022,7 @@ export default function App() {
 
           <Panel title="설치 요청을 보냈습니다.">
             <p>
-              조직 Owner가 승인해야 설치되고, 그때부터 활동이 수집됩니다.
-              팀장이나 조직 Owner에게 승인을 부탁하세요.
+              조직 Owner가 승인하면 설치가 끝납니다. 팀장이나 조직 Owner에게 승인을 부탁하세요.
             </p>
             <button
               className="primary-button"
@@ -1773,10 +2045,6 @@ export default function App() {
           <p>
             선택한 저장소의 커밋·PR·이슈 활동이 자동으로 수집됩니다.
             별도로 할 일은 없습니다.
-          </p>
-          <p>
-            Install 대신 Request를 눌렀다면 조직 Owner가 승인한 뒤부터
-            수집됩니다.
           </p>
           <p>
             저장소를 추가하거나 빼려면 GitHub의 Settings →
@@ -1803,7 +2071,6 @@ export default function App() {
 
         <Panel
           title="내 설치 목록"
-          description="주소의 installation_id를 사용하지 않고 서버에서 다시 조회합니다."
           action={
             <button
               className="secondary-button"
@@ -1827,13 +2094,13 @@ export default function App() {
                   {item.account_login}
                 </strong>
                 <small>
-                  {item.account_type} ·
-                  {item.repo_selection}
+                  {labelOf(ACCOUNT_TYPE, item.account_type)} ·{' '}
+                  {labelOf(REPO_SELECTION, item.repo_selection)}
                 </small>
               </div>
 
               <span className="status-tag">
-                {item.status}
+                {labelOf(INSTALL_STATUS, item.status)}
               </span>
             </div>
           ))}
@@ -1848,7 +2115,7 @@ export default function App() {
               navigate('/student/register')
             }
           >
-            repo 등록 화면으로
+            저장소 등록으로
           </button>
         </Panel>
       </>
@@ -2015,7 +2282,7 @@ export default function App() {
         <Panel title="저장소별 활동">
           <DataTable
             headers={[
-              'repo',
+              '저장소',
               'Commit',
               'PR',
               'Issue',
@@ -2039,8 +2306,7 @@ export default function App() {
                   {activity.title}
                 </strong>
                 <small>
-                  {activity.kind} ·
-                  {activity.actor_login}
+                  {labelOf(ACTIVITY_KIND, activity.kind)} · {activity.actor_login}
                 </small>
               </div>
 
@@ -2072,8 +2338,7 @@ export default function App() {
     return (
       <>
         <h1 className="page-title">
-          전체 repo 통계
-          <small>{role}</small>
+          저장소 통계
         </h1>
 
         <button
@@ -2107,8 +2372,7 @@ export default function App() {
         </div>
 
         <Panel
-          title="전체 저장소 통계"
-          description="사업·프로그램과 팀으로 필터링합니다."
+          title="저장소 목록"
         >
           <div className="form-grid">
             <label>
@@ -2122,8 +2386,8 @@ export default function App() {
                   })
                 }
               >
-                <option value="LINKED">수집 중 (LINKED)</option>
-                <option value="UNLINKED">제외됨 (UNLINKED)</option>
+                <option value="LINKED">수집 중</option>
+                <option value="UNLINKED">제외됨</option>
                 <option value="">전체</option>
               </select>
             </label>
@@ -2182,7 +2446,7 @@ export default function App() {
 
           <DataTable
             headers={[
-              'repo',
+              '저장소',
               '프로그램',
               '팀(설치 계정)',
               '상태',
@@ -2215,7 +2479,7 @@ export default function App() {
               </button>,
               repo.program_name || '-',
               repo.team_name || repo.account_login || '-',
-              repo.status || '-',
+              labelOf(REPO_STATUS, repo.status),
               numberOf(repo, 'commits'),
               numberOf(repo, 'prs'),
               numberOf(repo, 'issues'),
@@ -2238,7 +2502,6 @@ export default function App() {
     return (
       <Panel
         title="저장소 상세"
-        description="저장소를 고르면 주간 활동, 참여자별 활동, 최근 활동을 보여줍니다."
       >
         <div className="form-grid">
           <label>
@@ -2360,7 +2623,7 @@ export default function App() {
                     label
                   ),
                   item.actor_login || '-',
-                  item.state || '-',
+                  labelOf(ITEM_STATE, item.state),
                 ]
               })}
             />
@@ -2544,7 +2807,7 @@ export default function App() {
 
         <Panel
           title="팀 승인·반려"
-          description="PENDING 팀을 승인해야 공개 화면에 나옵니다."
+          description="승인한 팀은 공개 화면에 나옵니다."
         >
           {adminTeams.map((team) => (
             <div
@@ -2554,7 +2817,7 @@ export default function App() {
               <div>
                 <strong>{team.name}</strong>
                 <small>
-                  상태: {team.status}
+                  상태: {labelOf(TEAM_STATUS, team.status)}
                 </small>
               </div>
 
@@ -2594,7 +2857,7 @@ export default function App() {
 
           {adminTeams.length === 0 && (
             <Empty>
-              팀 승인 API 연동 대기 중입니다.
+              준비 중인 기능입니다.
             </Empty>
           )}
         </Panel>
@@ -2891,7 +3154,7 @@ export default function App() {
           ))}
 
           {adminBanners.length === 0 && (
-            <Empty>배너 목록 API 연동 대기 중입니다.</Empty>
+            <Empty>준비 중인 기능입니다.</Empty>
           )}
         </Panel>
       </>
@@ -2903,7 +3166,7 @@ export default function App() {
       <>
         <h1 className="page-title">감사 기록</h1>
 
-        <Panel title="관리자 작업 기록">
+        <Panel title="작업 기록">
           <DataTable
             headers={[
               '시각',
@@ -2912,16 +3175,12 @@ export default function App() {
               '대상',
             ]}
             rows={auditLogs.map((log) => [
-              log.created_at ||
-                log.occurred_at ||
-                '-',
-              log.actor_login ||
-                log.actor ||
-                '-',
-              log.action || '-',
-              log.target ||
-                log.resource ||
-                '-',
+              formatDate(log.created_at || log.occurred_at),
+              /^deleted:\d+$/.test(log.actor_login || '')
+                ? `삭제된 운영자 #${log.actor_login.slice(8)}`
+                : log.actor_login || log.actor || '-',
+              labelOf(AUDIT_ACTIONS, log.action),
+              formatAuditTarget(log.target || log.resource),
             ])}
           />
         </Panel>
@@ -2972,7 +3231,6 @@ export default function App() {
         {!stage && (
           <Panel
             title="ID와 비밀번호"
-            description="운영자 ID 계정으로 로그인합니다. 5번 틀리면 15분 동안 잠깁니다. 다음 단계에서 OTP 코드를 입력합니다."
           >
             <form
               className="form-grid"
@@ -3017,7 +3275,7 @@ export default function App() {
         {stage === 'PASSWORD_CHANGE' && (
           <Panel
             title="비밀번호 변경"
-            description="임시 비밀번호로 로그인했습니다. 보안 조건에 맞는 새 비밀번호로 바꿔야 계속할 수 있습니다."
+            description="계속하려면 새 비밀번호로 바꿔 주세요."
           >
             <ul className="rule-list">
               {PASSWORD_RULES.map((rule) => (
@@ -3032,7 +3290,7 @@ export default function App() {
               }}
             >
               <label>
-                지금(임시) 비밀번호
+                임시 비밀번호
                 <input
                   required
                   type="password"
@@ -3079,7 +3337,7 @@ export default function App() {
         {stage === 'OTP_SETUP' && (
           <Panel
             title="OTP 등록"
-            description="Google Authenticator 같은 OTP 앱으로 QR 코드를 찍고, 앱에 나온 6자리 코드를 넣으세요. 다음 로그인부터는 이 코드가 있어야 합니다."
+            description="Google Authenticator 같은 OTP 앱으로 QR 코드를 찍고, 앱에 나온 6자리 코드를 넣으세요."
           >
             {otpSetup ? (
               <div className="otp-setup">
@@ -3089,7 +3347,7 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <Empty>OTP 키를 만드는 중...</Empty>
+              <Empty>불러오는 중...</Empty>
             )}
             {renderOtpForm('/auth/admin/otp/setup', '등록하고 로그인')}
           </Panel>
@@ -3153,15 +3411,23 @@ export default function App() {
   }
 
   function renderOperators() {
+    const today = kstToday()
+    const latest = kstYearsLater(3)
     const statusOf = (account) =>
       [
         account.disabled && '비활성',
+        account.expired && '만료',
         account.locked && '잠김',
-        account.must_change_password && '임시 비밀번호',
+        account.must_change_password &&
+          (isPast(account.temp_password_expires_at) ? '임시 비밀번호 만료' : '임시 비밀번호'),
         !account.otp_enabled && 'OTP 미등록',
       ]
         .filter(Boolean)
         .join(', ') || '정상'
+    const expiryOf = (account) =>
+      account.expires_at
+        ? `${lastUsableDay(account.expires_at)}까지`
+        : '기한 없음'
 
     return (
       <>
@@ -3169,31 +3435,32 @@ export default function App() {
 
         {issuedPassword && (
           <Panel
-            title="임시 비밀번호 (지금만 보입니다)"
-            description="이 창을 닫으면 다시 볼 수 없습니다. 메신저에 붙이지 말고 직접 전달하세요. 72시간 안에 첫 로그인을 해야 하고, 로그인하면 바로 바꿔야 합니다."
+            title="임시 비밀번호"
+            description="창을 닫으면 다시 볼 수 없으니 계정 사용자에게 직접 전달하세요. 발급 후 3일 안에 첫 로그인을 해야 합니다."
           >
             <p>
               {issuedPassword.username && <>ID <code>{issuedPassword.username}</code> · </>}
               임시 비밀번호 <code>{issuedPassword.password}</code>
             </p>
             <button className="secondary-button" onClick={() => setIssuedPassword(null)}>
-              확인했습니다 (닫기)
+              닫기
             </button>
           </Panel>
         )}
 
-        <Panel title="관리자·교수 ID 만들기" description="ID는 영문 소문자로 시작하고 영문 소문자·숫자·. _ - 로 4~32자입니다.">
+        <Panel title="관리자·교수 ID 만들기">
           <form
             className="form-grid"
             onSubmit={async (event) => {
               event.preventDefault()
+              const { expires_on: expiresOn, ...account } = operatorForm
               const saved = await operatorAction(
                 'POST',
                 '/api/admin/operators',
-                operatorForm,
+                expiresOn ? { ...account, expires_on: expiresOn } : account,
                 `${operatorForm.username} 계정을 만들었습니다.`
               )
-              if (saved) setOperatorForm({ username: '', name: '', role: 'ADMIN' })
+              if (saved) setOperatorForm({ username: '', name: '', role: 'ADMIN', expires_on: '' })
             }}
           >
             <label>
@@ -3201,6 +3468,8 @@ export default function App() {
               <input
                 required
                 pattern="[a-z][a-z0-9._\-]{3,31}"
+                title="영문 소문자로 시작하는 4~32자 (영문 소문자, 숫자, . _ -)"
+                placeholder="영문 소문자 4~32자"
                 value={operatorForm.username}
                 onChange={(event) =>
                   setOperatorForm({ ...operatorForm, username: event.target.value.toLowerCase() })
@@ -3208,7 +3477,7 @@ export default function App() {
               />
             </label>
             <label>
-              이름(표시)
+              이름
               <input
                 required
                 maxLength={50}
@@ -3216,104 +3485,244 @@ export default function App() {
                 onChange={(event) => setOperatorForm({ ...operatorForm, name: event.target.value })}
               />
             </label>
-            <label>
-              직위
-              <select
+            <div className="form-field">
+              <span className="form-field-label">직위</span>
+              <Dropdown
+                label="직위"
                 value={operatorForm.role}
-                onChange={(event) => setOperatorForm({ ...operatorForm, role: event.target.value })}
-              >
-                <option value="ADMIN">관리자</option>
-                <option value="PROFESSOR">교수</option>
-              </select>
+                options={['ADMIN', 'PROFESSOR'].map(roleOption)}
+                onChange={(next) => setOperatorForm({ ...operatorForm, role: next })}
+              />
+            </div>
+            <label>
+              만료일 (선택)
+              <input
+                type="date"
+                min={today}
+                max={latest}
+                value={operatorForm.expires_on}
+                onChange={(event) =>
+                  setOperatorForm({ ...operatorForm, expires_on: event.target.value })
+                }
+              />
             </label>
             <button className="primary-button" disabled={busy}>
-              만들고 임시 비밀번호 발급
+              만들기
             </button>
           </form>
         </Panel>
 
-        <Panel title="운영자 ID 계정">
-          <DataTable
-            headers={['ID', '이름', '직위', '상태', '마지막 로그인', '관리']}
-            rows={operatorAccounts.map((account) => {
-              const fixed = account.role === 'SUPER_ADMIN' || account.id === session?.user?.id
+        <Panel title="계정 목록">
+          <div className="operator-list">
+            <DataTable
+              headers={['ID', '이름', '직위', '상태', '만료일', '마지막 로그인', '관리']}
+              rows={operatorAccounts.map((account) => {
+                const fixed = account.role === 'SUPER_ADMIN' || account.id === session?.user?.id
+                const edit = operatorEdit?.id === account.id ? operatorEdit : null
+                const url = `/api/admin/operators/${account.id}`
+                const finish = (saved, focus) => {
+                  if (!saved) return
+                  if (focus) focusAfterRender.current = `${focus}-${account.id}`
+                  setOperatorEdit(null)
+                }
+                const cancel = (focus) => {
+                  focusAfterRender.current = `${focus}-${account.id}`
+                  setOperatorEdit(null)
+                }
 
-              return [
-                account.username,
-                account.name || '-',
-                ROLE_LABELS[account.role] || account.role,
-                statusOf(account),
-                account.last_login_at ? formatDate(account.last_login_at) : '-',
-                fixed ? (
-                  '-'
-                ) : (
-                  <div className="button-group" key="actions">
-                    <select
+                return [
+                  account.username,
+                  account.name || '-',
+                  fixed ? (
+                    <RoleChip key="role" role={account.role} />
+                  ) : (
+                    <Dropdown
+                      key="role"
+                      compact
+                      label={`${account.username} 직위`}
                       value={account.role}
+                      options={['ADMIN', 'PROFESSOR'].map(roleOption)}
                       disabled={busy}
-                      onChange={(event) =>
+                      onChange={(next) =>
                         operatorAction(
                           'PATCH',
-                          `/api/admin/operators/${account.id}`,
-                          { role: event.target.value },
-                          `${account.username}의 직위를 바꿨습니다.`
+                          url,
+                          { role: next },
+                          `${account.username}의 직위를 ${ROLE_LABELS[next]}(으)로 바꿨습니다.`
                         )
                       }
-                    >
-                      <option value="ADMIN">관리자</option>
-                      <option value="PROFESSOR">교수</option>
-                    </select>
-                    <button
-                      className="secondary-button"
-                      disabled={busy}
-                      onClick={() =>
-                        operatorAction(
-                          'POST',
-                          `/api/admin/operators/${account.id}/reset-password`,
-                          undefined,
-                          `${account.username}의 임시 비밀번호를 다시 발급했습니다.`,
-                          account.username
-                        )
-                      }
-                    >
-                      임시 비밀번호 재발급
-                    </button>
-                    <button
-                      className="secondary-button"
-                      disabled={busy}
-                      onClick={() =>
-                        operatorAction(
-                          'POST',
-                          `/api/admin/operators/${account.id}/reset-otp`,
-                          undefined,
-                          `${account.username}의 OTP를 초기화하고 임시 비밀번호를 새로 발급했습니다. 다음 로그인 때 비밀번호를 바꾸고 OTP를 다시 등록합니다.`,
-                          account.username
-                        )
-                      }
-                    >
-                      OTP 초기화 (임시 비밀번호도 새로)
-                    </button>
-                    <button
-                      className="secondary-button"
-                      disabled={busy}
-                      onClick={() =>
-                        operatorAction(
-                          'PATCH',
-                          `/api/admin/operators/${account.id}`,
-                          { disabled: !account.disabled },
-                          account.disabled
-                            ? `${account.username}을(를) 다시 쓰게 했습니다.`
-                            : `${account.username}을(를) 비활성화했습니다.`
-                        )
-                      }
-                    >
-                      {account.disabled ? '활성화' : '비활성화'}
-                    </button>
-                  </div>
-                ),
-              ]
-            })}
-          />
+                    />
+                  ),
+                  statusOf(account),
+                  edit?.mode === 'expiry' ? (
+                    <div className="inline-edit" key="expiry">
+                      <input
+                        autoFocus
+                        type="date"
+                        className="cell-input"
+                        aria-label={`${account.username} 만료일`}
+                        min={today}
+                        max={latest}
+                        value={edit.expires_on}
+                        onChange={(event) =>
+                          setOperatorEdit({ ...edit, expires_on: event.target.value })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="primary-button small-button"
+                        disabled={busy || !edit.expires_on}
+                        onClick={async () =>
+                          finish(
+                            await operatorAction(
+                              'PATCH',
+                              url,
+                              { expires_on: edit.expires_on },
+                              `${account.username}의 만료일을 ${edit.expires_on}(으)로 정했습니다.`
+                            ),
+                            'expiry'
+                          )
+                        }
+                      >
+                        저장
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button small-button"
+                        disabled={busy}
+                        onClick={async () =>
+                          finish(
+                            await operatorAction(
+                              'PATCH',
+                              url,
+                              { expires_on: null },
+                              `${account.username}의 만료일을 해제했습니다.`
+                            ),
+                            'expiry'
+                          )
+                        }
+                      >
+                        기한 없음
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button small-button"
+                        onClick={() => cancel('expiry')}
+                      >
+                        취소
+                      </button>
+                    </div>
+                  ) : (
+                    expiryOf(account)
+                  ),
+                  account.last_login_at ? formatDate(account.last_login_at) : '-',
+                  fixed ? (
+                    '-'
+                  ) : edit?.mode === 'delete' ? (
+                    <div className="inline-confirm" key="confirm">
+                      <span>{account.username} 계정을 삭제할까요? 되돌릴 수 없습니다.</span>
+                      <button
+                        type="button"
+                        className="danger-button small-button"
+                        disabled={busy}
+                        onClick={async () =>
+                          finish(
+                            await operatorAction(
+                              'DELETE',
+                              url,
+                              undefined,
+                              `${account.username} 계정을 삭제했습니다.`
+                            )
+                          )
+                        }
+                      >
+                        삭제
+                      </button>
+                      <button
+                        autoFocus
+                        type="button"
+                        className="secondary-button small-button"
+                        onClick={() => cancel('delete')}
+                      >
+                        취소
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="button-group" key="actions">
+                      <button
+                        className="secondary-button small-button"
+                        disabled={busy}
+                        onClick={() =>
+                          operatorAction(
+                            'POST',
+                            `${url}/reset-password`,
+                            undefined,
+                            `${account.username}의 임시 비밀번호를 다시 발급했습니다.`,
+                            account.username
+                          )
+                        }
+                      >
+                        임시 비밀번호 재발급
+                      </button>
+                      <button
+                        className="secondary-button small-button"
+                        disabled={busy}
+                        onClick={() =>
+                          operatorAction(
+                            'POST',
+                            `${url}/reset-otp`,
+                            undefined,
+                            `${account.username}의 OTP를 초기화하고 임시 비밀번호를 새로 발급했습니다.`,
+                            account.username
+                          )
+                        }
+                      >
+                        OTP·비밀번호 초기화
+                      </button>
+                      <button
+                        className="secondary-button small-button"
+                        data-focus={`expiry-${account.id}`}
+                        disabled={busy}
+                        onClick={() =>
+                          setOperatorEdit({
+                            id: account.id,
+                            mode: 'expiry',
+                            expires_on: lastUsableDay(account.expires_at) || '',
+                          })
+                        }
+                      >
+                        만료일
+                      </button>
+                      <button
+                        className="secondary-button small-button"
+                        disabled={busy}
+                        onClick={() =>
+                          operatorAction(
+                            'PATCH',
+                            url,
+                            { disabled: !account.disabled },
+                            account.disabled
+                              ? `${account.username}을(를) 활성화했습니다.`
+                              : `${account.username}을(를) 비활성화했습니다.`
+                          )
+                        }
+                      >
+                        {account.disabled ? '활성화' : '비활성화'}
+                      </button>
+                      <button
+                        className="danger-button small-button"
+                        data-focus={`delete-${account.id}`}
+                        disabled={busy}
+                        onClick={() => setOperatorEdit({ id: account.id, mode: 'delete' })}
+                      >
+                        삭제
+                      </button>
+                    </div>
+                  ),
+                ]
+              })}
+            />
+          </div>
         </Panel>
       </>
     )
@@ -3413,15 +3822,13 @@ export default function App() {
               )}
             </div>
 
-            <p className="signup-subtitle">
-              {roleChoice
-                ? consentRequired
-                  ? '가입 구분과 기본 정보를 입력하고 개인정보 수집·이용에 동의하면 가입이 끝납니다.'
-                  : '가입 구분과 기본 정보를 입력하면 가입이 끝납니다.'
-                : session?.registered
+            {!roleChoice && (
+              <p className="signup-subtitle">
+                {session?.registered
                   ? '이미 가입한 계정입니다. 계속 이용하려면 가입 정보를 확인하고 개인정보 수집·이용에 동의해 주세요.'
                   : '가입 정보가 더 필요합니다. 빠진 정보를 채우고 저장해 주세요.'}
-            </p>
+              </p>
+            )}
           </div>
 
           {roleChoice && (
@@ -3434,7 +3841,7 @@ export default function App() {
                   </h2>
                 </legend>
                 <p className="signup-section-desc" id="signup-role-help">
-                  해당하는 쪽을 고르세요. 가입한 뒤에는 관리자만 바꿀 수 있습니다.
+                  해당하는 쪽을 고르세요. 가입한 뒤에는 직접 바꿀 수 없습니다.
                 </p>
 
                 <div className="signup-role-grid">
@@ -3503,9 +3910,6 @@ export default function App() {
               {stepBadge('info')}
               기본 정보
             </h2>
-            <p className="signup-section-desc">
-              이름·학번·학과는 관리자와 교수만 볼 수 있고, 공개 화면에는 나오지 않습니다.
-            </p>
 
             <div className="signup-fields">
               <div className="signup-field">
@@ -3561,17 +3965,12 @@ export default function App() {
                     }
                   />
                   <p className="signup-help" id="signup-student-id-help">
-                    숫자 6~12자리. 한 학번은 한 GitHub 계정으로만 가입할 수 있습니다.
+                    숫자 6~12자리
                   </p>
                 </div>
               )}
             </div>
 
-            {roleChoice && !signupForm.role && (
-              <p className="signup-hint">
-                가입 구분에서 '학생'을 고르면 학번 입력 칸이 나옵니다.
-              </p>
-            )}
           </div>
 
           <div className="signup-section">
@@ -3637,48 +4036,314 @@ export default function App() {
   }
 
   function renderAdminUsers() {
+    const canEdit = MANAGER_ROLES.includes(role)
+    const search = userQuery.trim().toLowerCase()
+    const direction = userSort.dir === 'asc' ? 1 : -1
+    // 빈 값(가입 전, 학번 없음)은 방향과 상관없이 뒤로
+    const emptyLast = (left, right) => (left ? -1 : 0) + (right ? 1 : 0)
+    const compare = (a, b) => {
+      const key = userSort.key
+      if (key === 'repos') return direction * ((a.repos ?? 0) - (b.repos ?? 0))
+      if (key === 'role') return direction * (ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role))
+      if (key === 'registered_at') {
+        if (!a.registered_at || !b.registered_at) return emptyLast(a.registered_at, b.registered_at)
+        return direction * (Date.parse(a.registered_at) - Date.parse(b.registered_at))
+      }
+      const left = String(a[key] || '')
+      const right = String(b[key] || '')
+      if (!left || !right) return emptyLast(left, right)
+      return direction * left.localeCompare(right, 'ko', { numeric: true })
+    }
+    const users = adminUsers
+      .filter((user) => {
+        if (userRoleFilter !== 'ALL' && user.role !== userRoleFilter) return false
+        if (userStatusFilter === 'REGISTERED' && !user.registered_at) return false
+        if (userStatusFilter === 'PENDING' && user.registered_at) return false
+        if (!search) return true
+        return [user.login, user.name, user.student_id, user.department].some((value) =>
+          String(value || '').toLowerCase().includes(search)
+        )
+      })
+      .sort(compare)
+    const columns = [
+      ['login', 'GitHub'],
+      ['name', '이름'],
+      ['student_id', '학번'],
+      ['department', '학과(소속)'],
+      ['role', '직위'],
+      ['repos', '저장소 수'],
+      ['registered_at', '가입일'],
+    ]
+    const sortBy = (key) =>
+      setUserSort((current) =>
+        current.key === key
+          ? { key, dir: current.dir === 'asc' ? 'desc' : 'asc' }
+          : { key, dir: key === 'registered_at' || key === 'repos' ? 'desc' : 'asc' }
+      )
+    const editField = (field) => (event) =>
+      setEditingUser({ ...editingUser, [field]: event.target.value })
+    const openUserEdit = (user) => {
+      const original = {
+        name: user.name || '',
+        student_id: user.student_id || '',
+        department: user.department || '',
+      }
+      setEditError('')
+      setEditingUser({ id: user.id, ...original, original })
+    }
+    const closeUserEdit = (user) => {
+      focusAfterRender.current = `edit-${user.id}`
+      setEditError('')
+      setEditingUser(null)
+    }
+
+    async function saveUser(user) {
+      const { original } = editingUser
+      const name = editingUser.name.trim()
+      const department = editingUser.department.trim()
+      const studentId = editingUser.student_id.trim()
+      if (!name || !department) {
+        setEditError('이름과 학과(소속)는 비울 수 없습니다.')
+        return
+      }
+      if (studentId && !/^[0-9]{6,12}$/.test(studentId)) {
+        setEditError('학번은 숫자 6~12자리입니다.')
+        return
+      }
+      // 연 뒤에 목록이 새로 고쳐져도 내가 바꾼 칸만 보낸다
+      const body = {}
+      if (name !== original.name) body.name = name
+      if (department !== original.department) body.department = department
+      if (studentId !== original.student_id) body.student_id = studentId || null
+      if (Object.keys(body).length === 0) {
+        closeUserEdit(user)
+        return
+      }
+      if (isPreview) {
+        setMessage('개발용 미리보기입니다. 실제 데이터는 저장되지 않습니다.')
+        return
+      }
+
+      setBusy(true)
+      setError('')
+      setEditError('')
+      try {
+        await api(`/api/admin/users/${user.id}`, { method: 'PATCH', body, csrf })
+        setMessage(`${user.login}의 정보를 저장했습니다.`)
+        closeUserEdit(user)
+        await refreshAdmin(role)
+      } catch (err) {
+        setEditError(err.message)
+      } finally {
+        setBusy(false)
+      }
+    }
+
     return (
       <>
         <h1 className="page-title">참여자</h1>
 
-        <Panel
-          title="가입한 사용자"
-          description="GitHub로 가입한 계정입니다. 회원가입 정보는 운영자만 볼 수 있습니다. 최고관리자·관리자는 직위를 바꿀 수 있습니다(관리자까지, 자기 자신과 최고관리자 계정은 제외). 운영자 ID 계정은 '운영자 계정'에서 관리합니다."
-        >
-          <DataTable
-            headers={['GitHub', '이름', '학번', '학과(소속)', '직위', '내 저장소', '가입']}
-            rows={adminUsers.map((user) => [
-              user.login,
-              user.name || '-',
-              user.student_id || '-',
-              user.department || '-',
-              (user.role_options || []).length > 0 ? (
-                <select
-                  key="role"
-                  value={user.role}
-                  disabled={busy}
-                  onChange={(event) =>
-                    mutate(
-                      'PATCH',
-                      `/api/admin/users/${user.id}`,
-                      { role: event.target.value },
-                      `${user.login}의 직위를 ${ROLE_LABELS[event.target.value]}(으)로 바꿨습니다.`
-                    )
-                  }
-                >
-                  {user.role_options.map((option) => (
-                    <option key={option} value={option}>
-                      {ROLE_LABELS[option]}
-                    </option>
+        <Panel title="참여자 목록">
+          <div className="list-toolbar">
+            <div className="list-search">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                <path d="m10.5 10.5 3 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+              <input
+                type="search"
+                aria-label="참여자 검색"
+                placeholder="GitHub ID, 이름, 학번, 학과"
+                value={userQuery}
+                onChange={(event) => setUserQuery(event.target.value)}
+              />
+            </div>
+            <Dropdown
+              label="직위"
+              value={userRoleFilter}
+              options={[
+                { value: 'ALL', label: '모든 직위' },
+                ...['ADMIN', 'PROFESSOR', 'STUDENT', 'GUEST'].map(roleOption),
+              ]}
+              onChange={setUserRoleFilter}
+            />
+            <Dropdown
+              label="가입 상태"
+              value={userStatusFilter}
+              options={[
+                { value: 'ALL', label: '모든 가입 상태' },
+                { value: 'REGISTERED', label: '가입 완료' },
+                { value: 'PENDING', label: '가입 전' },
+              ]}
+              onChange={setUserStatusFilter}
+            />
+            <span className="list-count" aria-live="polite">
+              {users.length === adminUsers.length
+                ? `${adminUsers.length}명`
+                : `${users.length}명 / 전체 ${adminUsers.length}명`}
+            </span>
+          </div>
+
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  {columns.map(([key, label]) => (
+                    <th
+                      key={key}
+                      aria-sort={
+                        userSort.key === key
+                          ? userSort.dir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
+                      <button type="button" className="sort-button" onClick={() => sortBy(key)}>
+                        {label}
+                        <svg className="sort-icon" viewBox="0 0 12 12" aria-hidden="true">
+                          <path className="sort-up" d="M6 1.5 9 5H3Z" />
+                          <path className="sort-down" d="M6 10.5 3 7h6Z" />
+                        </svg>
+                      </button>
+                    </th>
                   ))}
-                </select>
-              ) : (
-                ROLE_LABELS[user.role] || user.role
-              ),
-              user.repos ?? 0,
-              user.registered_at ? formatDate(user.registered_at) : '가입 정보 없음',
-            ])}
-          />
+                  {canEdit && <th>관리</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {users.map((user) => {
+                  const editing = editingUser?.id === user.id
+
+                  return (
+                    <Fragment key={user.id}>
+                    <tr className={editing ? 'is-editing' : undefined}>
+                      <td>{user.login}</td>
+                      <td>
+                        {editing ? (
+                          <input
+                            autoFocus
+                            className="cell-input"
+                            aria-label={`${user.login} 이름`}
+                            maxLength={50}
+                            value={editingUser.name}
+                            onChange={editField('name')}
+                          />
+                        ) : (
+                          user.name || '-'
+                        )}
+                      </td>
+                      <td>
+                        {editing ? (
+                          <input
+                            className="cell-input"
+                            aria-label={`${user.login} 학번`}
+                            inputMode="numeric"
+                            maxLength={12}
+                            value={editingUser.student_id}
+                            onChange={editField('student_id')}
+                          />
+                        ) : (
+                          user.student_id || '-'
+                        )}
+                      </td>
+                      <td>
+                        {editing ? (
+                          <input
+                            className="cell-input"
+                            aria-label={`${user.login} 학과(소속)`}
+                            maxLength={50}
+                            value={editingUser.department}
+                            onChange={editField('department')}
+                          />
+                        ) : (
+                          user.department || '-'
+                        )}
+                      </td>
+                      <td>
+                        {(user.role_options || []).length > 0 ? (
+                          <Dropdown
+                            compact
+                            label={`${user.login} 직위`}
+                            value={user.role}
+                            options={user.role_options.map(roleOption)}
+                            disabled={busy || editing}
+                            onChange={(next) =>
+                              mutate(
+                                'PATCH',
+                                `/api/admin/users/${user.id}`,
+                                { role: next },
+                                `${user.login}의 직위를 ${ROLE_LABELS[next]}(으)로 바꿨습니다.`
+                              )
+                            }
+                          />
+                        ) : (
+                          <RoleChip role={user.role} />
+                        )}
+                      </td>
+                      <td>{user.repos ?? 0}</td>
+                      <td>
+                        {user.registered_at ? (
+                          formatDate(user.registered_at)
+                        ) : (
+                          <span className="muted">가입 전</span>
+                        )}
+                      </td>
+                      {canEdit && (
+                        <td>
+                          {!user.profile_editable ? (
+                            '-'
+                          ) : editing ? (
+                            <div className="button-group">
+                              <button
+                                type="button"
+                                className="primary-button small-button"
+                                disabled={busy}
+                                onClick={() => saveUser(user)}
+                              >
+                                저장
+                              </button>
+                              <button
+                                type="button"
+                                className="secondary-button small-button"
+                                onClick={() => closeUserEdit(user)}
+                              >
+                                취소
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="secondary-button small-button"
+                              data-focus={`edit-${user.id}`}
+                              disabled={busy}
+                              onClick={() => openUserEdit(user)}
+                            >
+                              수정
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                    {editing && editError && (
+                      <tr className="row-error">
+                        <td colSpan={columns.length + (canEdit ? 1 : 0)}>
+                          <p role="alert">{editError}</p>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {users.length === 0 && (
+            <Empty>
+              {adminUsers.length ? '조건에 맞는 참여자가 없습니다.' : '아직 참여자가 없습니다.'}
+            </Empty>
+          )}
         </Panel>
       </>
     )
@@ -3694,13 +4359,13 @@ export default function App() {
 
         <Panel
           title="사업·프로그램 지정"
-          description="GitHub App이 설치된 저장소 중 내 GitHub 계정으로 접근할 수 있는 저장소입니다. 참여하는 사업·프로그램을 고르면 그 프로그램 통계에 들어갑니다."
+          description="저장소마다 참여하는 사업·프로그램을 고르세요."
           action={
             <button
               className="secondary-button"
               onClick={() => githubLogin('/my/repos')}
             >
-              목록 새로고침
+              GitHub에서 다시 불러오기
             </button>
           }
         >
@@ -3709,7 +4374,7 @@ export default function App() {
           ) : items.length === 0 ? (
             <Empty>
               App이 설치된 내 저장소가 없습니다. 설치 가이드대로 팀 저장소에 App을 설치한 뒤
-              '목록 새로고침'을 누르세요.
+              'GitHub에서 다시 불러오기'를 누르세요.
             </Empty>
           ) : (
             <DataTable
@@ -3761,8 +4426,8 @@ export default function App() {
 
           {myRepos?.checked_at && (
             <p className="muted">
-              GitHub에서 확인한 시각: {formatDate(myRepos.checked_at)}. 새로 설치한 저장소가 안 보이면
-              '목록 새로고침'(GitHub 로그인 다시)을 누르세요.
+              GitHub에서 확인한 시각: {formatDate(myRepos.checked_at)}. 새로 설치한 저장소가 보이지 않으면
+              'GitHub에서 다시 불러오기'를 누르세요.
             </p>
           )}
         </Panel>
@@ -3814,7 +4479,7 @@ export default function App() {
       if (role === 'GUEST') {
         return (
           <Panel title="일반 계정입니다.">
-            일반(게스트) 계정은 저장소를 프로그램에 지정할 수 없습니다. 사업 참여 학생이라면 운영자에게 학생으로 바꿔 달라고 요청하세요.
+            일반 계정은 저장소를 프로그램에 지정할 수 없습니다. 사업에 참여하는 학생이라면 운영자에게 학생 계정으로 바꿔 달라고 요청하세요.
           </Panel>
         )
       }
