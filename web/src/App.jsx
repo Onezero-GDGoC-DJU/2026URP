@@ -50,7 +50,7 @@ const GUIDE_STEPS = [
   {
     title: '확인하고 Install 누르기',
     description:
-      '선택한 저장소가 팀 저장소가 맞는지 확인하고 Install을 누릅니다. 권한은 코드·이슈·PR 읽기 전용입니다. 커밋·PR·이슈의 제목과 시각만 저장하고 코드 내용과 이메일은 저장하지 않습니다.',
+      '선택한 저장소가 팀 저장소가 맞는지 확인하고 Install을 누릅니다. 권한은 코드·이슈·PR 읽기 전용입니다. 커밋·PR·이슈의 제목·상태·시각·링크와 작성자의 GitHub 로그인 ID를 저장하고, 코드 내용은 저장하지 않습니다. GitHub이 보내는 원본 이벤트(작성자 이메일 포함)는 90일 동안 보관한 뒤 삭제합니다.',
     image: '/guide/install-4-install.png',
   },
   {
@@ -137,9 +137,94 @@ const PASSWORD_RULES = [
   '지금(임시) 비밀번호와 다르게',
 ]
 
+// 회원가입: 개인정보 수집·이용 동의서 (개인정보 보호법 제15조 제2항의 목적·항목·보유 기간·거부 권리와 불이익).
+// 근거는 명세 9장·12장, docs/contracts/db-schema.sql, backend/api다. 수집 범위나 보관 정책이 바뀌면 여기도 고친다.
+// important: 중요한 내용(보유·이용 기간)은 다른 내용과 구분해 굵게 보여 준다 (개인정보 처리 방법에 관한 고시 제4조)
+const SIGNUP_CONSENT_LEAD =
+  "SW중심대학 프로젝트 활동 관리 플랫폼(이하 '플랫폼')은 「개인정보 보호법」 제15조에 따라 회원가입과 서비스 운영을 위해 아래와 같이 개인정보를 수집·이용합니다. 내용을 읽고 동의 여부를 정해 주세요."
+
+const SIGNUP_CONSENT = [
+  {
+    heading: '수집·이용 목적',
+    items: [
+      '가입자 확인과 계정 관리: GitHub로 로그인한 사람을 확인하고 가입 구분(학생·일반)과 직위를 관리합니다. 한 학번으로 여러 계정이 가입하지 않도록 확인합니다.',
+      '사업 참여 현황 관리: GitHub App이 설치된 저장소(이하 연결 저장소)의 활동으로 사업·프로그램별 참여 현황과 활동 통계를 만들고, 관리자와 교수가 확인합니다.',
+      '내 저장소 기능(학생): 본인이 GitHub에서 접근할 수 있는 연결 저장소를 보여 주고, 사업·프로그램에 지정할 수 있게 합니다.',
+      '공개 통계: 승인된 팀의 주간 활동 합계를 공개 화면에 보여 줍니다.',
+      '서비스 운영과 보안: 가입 정보 저장, 저장소의 사업·프로그램 지정, 직위 변경을 누가 언제 했는지 기록합니다.',
+    ],
+  },
+  {
+    heading: '수집 항목',
+    items: [
+      '직접 입력하는 정보: 가입 구분(학생·일반), 이름, 학과(소속), 학번(학생만)',
+      'GitHub 로그인 때 받는 정보: GitHub 사용자 번호, 로그인 ID, 본인이 접근할 수 있는 연결 저장소 목록과 확인 시각. 이 정보는 이 화면이 나오기 전, 로그인할 때 저장됩니다. GitHub 접근 토큰과 GitHub 프로필의 이름·이메일은 저장하지 않습니다.',
+      '자동으로 생기는 기록: 가입·동의 시각, 감사 기록(누가 언제 어떤 작업을 했는지), 서버 기록(요청 시각·경로, 로그인한 계정의 내부 번호), 로그인 유지용 쿠키(8시간 뒤 만료)',
+      '연결 저장소의 활동 정보는 이 동의와 관계없이 수집하며, 5번에 따로 적었습니다.',
+    ],
+  },
+  {
+    heading: '보유·이용 기간',
+    important: true,
+    items: [
+      '가입 정보(가입 구분·이름·학번·학과)와 GitHub 로그인 때 받은 정보는 탈퇴할 때까지 보관합니다. 탈퇴나 동의 철회를 요청하면 30일 안에 삭제합니다.',
+      '연결 저장소의 활동 정보(작성자로 남은 GitHub 로그인 ID·사용자 번호 포함)는 탈퇴해도 지워지지 않습니다. 삭제를 요청하면 30일 안에 삭제하고, 요청이 없으면 서비스를 끝낼 때 함께 삭제합니다.',
+      'GitHub 원본 이벤트는 받은 날부터 90일 뒤 자동 삭제합니다.',
+      '데이터베이스에서 지운 정보는 데이터베이스 자동 백업에 최대 7일 동안 남았다가 지워집니다.',
+      '감사 기록은 탈퇴한 뒤에도 서비스를 끝낼 때까지 남지만, 이름·학번·GitHub 로그인 ID 없이 내부 번호로만 남습니다. 서버 기록은 서버 프로그램마다 최근 30MB(10MB 파일 3개)까지만 남기고, 넘으면 오래된 것부터 자동 삭제합니다.',
+      '프로젝트가 끝나는 2026년 11월 30일에 서비스를 사업단에 인계하지 않으면 서버와 데이터를 모두 삭제합니다. 결과 보고용으로 남기는 데이터베이스 최종 백업에서는 이름·학번·학과를 지웁니다. 사업단에 인계하는 경우에는 인계 전에 받는 곳과 보유 기간을 알리고 다시 동의를 받습니다.',
+    ],
+  },
+  {
+    heading: '동의를 거부할 권리와 거부 시 불이익',
+    items: [
+      '개인정보 수집·이용에 동의하지 않을 수 있습니다.',
+      "다만 이 동의는 가입에 필요합니다. 동의하지 않으면 가입을 마칠 수 없고, 학생은 '내 저장소'에서 저장소를 확인하고 사업·프로그램을 지정하는 기능을 이용할 수 없습니다. 일반 계정은 가입한 뒤에도 공개 화면만 이용합니다.",
+      '홈, 설치 가이드, 다른 팀 현황 화면은 가입하지 않아도 볼 수 있습니다.',
+      "동의하지 않고 가입을 그만두어도 로그인 때 저장한 GitHub 사용자 번호·로그인 ID·저장소 목록은 남고, 최고관리자·관리자·교수의 '참여자' 화면에 보입니다. 지우려면 운영자에게 요청해 주세요.",
+    ],
+  },
+  {
+    heading: '연결 저장소에서 수집하는 정보 (이 동의와 관계없음)',
+    items: [
+      '저장소 소유자가 GitHub App을 설치해 둔 동안, 가입이나 동의와 관계없이 그 저장소의 활동을 수집합니다. App을 설치하기 전의 기록도 같은 항목으로 가져올 수 있습니다.',
+      '데이터베이스에 저장하는 항목: 저장소 번호·이름·공개 여부, App이 설치된 계정의 로그인 ID와 사용자 번호, 커밋의 식별값(SHA)·메시지 첫 줄·시각·링크, PR·이슈의 번호·제목·상태·시각·링크, 작성자의 GitHub 로그인 ID와 사용자 번호',
+      'GitHub 원본 이벤트: GitHub이 보내는 이벤트 내용 전체를 접근이 제한된 보관소에 90일 동안 그대로 보관합니다. 여기에는 커밋 메시지 전체, 변경된 파일 경로, 커밋 작성자·커미터·push한 사람의 이름과 이메일, PR·이슈 본문이 들어 있습니다.',
+      '코드 내용과 변경 내역(diff)은 수집하지 않습니다. 데이터베이스에는 커밋 메시지 첫 줄만 저장하고, 커밋 작성자의 이름·이메일과 PR·이슈 본문은 저장하지 않습니다.',
+      '수집을 멈추려면 저장소 소유자(조직 저장소는 조직 Owner)가 GitHub 설정에서 App을 제거하거나 그 저장소를 선택에서 빼야 합니다. 소유자가 아니면 소유자나 운영자에게 요청해 주세요.',
+    ],
+  },
+  {
+    heading: '열람 범위',
+    items: [
+      "이름·학번·학과(소속)는 본인 외에 최고관리자, 관리자(사업단), 교수가 볼 수 있습니다. 이들은 '참여자' 화면에서 GitHub 로그인 ID, 직위, 가입 시각, 연결 저장소 수도 함께 봅니다.",
+      '같은 직위는 저장소별 화면에서 커밋·PR·이슈의 제목, 작성자 GitHub 로그인 ID와 가입한 이름, 시각, 링크, 참여자별 활동 수를 볼 수 있습니다. 비공개 저장소도 같습니다.',
+      '감사 기록은 최고관리자와 관리자만 볼 수 있습니다.',
+      '이 밖에 서비스를 개발·운영하는 팀원이 장애 대응, 탈퇴 처리, 백업을 위해 데이터베이스의 정보를 볼 수 있습니다.',
+    ],
+  },
+  {
+    heading: '공개 범위',
+    items: [
+      '공개 화면(홈, 다른 팀 현황)에는 관리자가 승인한 팀 이름, 팀별 주간 활동 수(커밋·PR·이슈), 전체 합계(팀·저장소·참여자 수와 활동 수)만 나옵니다.',
+      '이름·학번·학과, GitHub 로그인 ID, 이메일, 저장소 이름, 커밋 제목은 공개하지 않습니다. 비공개 저장소의 활동은 합계 숫자에만 반영합니다.',
+    ],
+  },
+]
+
+// 가입 화면에서 학생/일반을 고를 수 있는지. 처음 가입하는 계정만 고른다. 가입 정보를 저장한 적이 있으면
+// (동의만 다시 받거나, 관리자가 학생으로 바꿔 학번만 빠진 경우) 지금 직위 그대로 빠진 정보만 받는다.
+// 화면(renderSignup), 전송(submitSignup), 머리글 배지가 같은 규칙을 쓴다
+function signupRoleChoice(session) {
+  return Boolean(session?.user) && !session?.registered && !session?.profile?.name
+}
+
 // 운영자(관리자·교수) 로그인 화면 주소. 메뉴·화면에 노출하지 않는다.
 // 주소를 숨기는 것은 노출을 줄이는 것뿐이고, 실제 권한은 서버가 users.role로 확인한다
 const ADMIN_ENTRY = '/oz-7k2m9x'
+
+// 가입 정보가 없어도 가입 화면으로 보내지 않는 공개 화면
+const PUBLIC_PATHS = ['/', '/guide/install', '/teams/public', '/install/complete', ADMIN_ENTRY]
 
 // GitHub 로그인을 다녀오는 동안 '어디서 시작했는지' 기억 (운영자면 바로 관리자 화면으로)
 const AFTER_LOGIN_KEY = 'sgd-after-login'
@@ -461,6 +546,14 @@ export default function App() {
 
       setSession(result)
       setPreviewRole('')
+      // 이미 저장한 가입 정보는 다시 묻지 않게 채워 둔다 (동의만 다시 받거나 학번만 빠진 경우)
+      const profile = result.profile || {}
+      setSignupForm((form) => ({
+        ...form,
+        name: form.name || profile.name || '',
+        student_id: form.student_id || profile.student_id || '',
+        department: form.department || profile.department || '',
+      }))
 
       if (
         afterLogin === ADMIN_ENTRY &&
@@ -535,6 +628,16 @@ export default function App() {
   }
 
   async function submitSignup() {
+    const signupRole = signupRoleChoice(session) ? signupForm.role : session?.user?.role
+    if (!signupForm.name.trim() || !signupForm.department.trim()) {
+      setError(
+        !signupForm.name.trim()
+          ? '이름을 입력해 주세요 (공백만으로는 안 됩니다).'
+          : '학과(소속)를 입력해 주세요 (공백만으로는 안 됩니다).'
+      )
+      return
+    }
+
     setBusy(true)
     setError('')
 
@@ -543,18 +646,19 @@ export default function App() {
         method: 'POST',
         csrf,
         body: {
-          role: signupForm.role || session?.user?.role,
+          role: signupRole,
           name: signupForm.name,
-          student_id:
-            (signupForm.role || session?.user?.role) === 'STUDENT'
-              ? signupForm.student_id
-              : null,
+          student_id: signupRole === 'STUDENT' ? signupForm.student_id : null,
           department: signupForm.department,
           consent: signupForm.consent,
         },
       })
-      await refreshSession()
-      setMessage('가입이 끝났습니다.')
+      const next = await refreshSession()
+      if (next && !next.profile_required && !next.consent_required) {
+        setMessage('가입이 끝났습니다.')
+      } else if (next) {
+        setError('가입 정보가 아직 다 저장되지 않았습니다. 빠진 칸을 확인해 주세요.')
+      }
     } catch (err) {
       setError(err.message)
     } finally {
@@ -3216,146 +3320,319 @@ export default function App() {
   }
 
   function renderSignup() {
-    const sections = [
-      [
-        '회원가입 정보',
-        '이름·학번·학과는 운영자와 교수만 볼 수 있고, 공개 화면과 공개 통계에는 나오지 않습니다. 한 학번은 한 GitHub 계정으로만 가입할 수 있습니다.',
-      ],
-      [
-        '수집 항목',
-        '커밋·PR·이슈, 기여자와 활동 시각 등의 정보가 수집될 수 있습니다.',
-      ],
-      [
-        '공개 범위',
-        '승인된 팀 이름과 주간 활동 합계만 공개합니다. 다른 팀의 저장소명·커밋 제목·로그인 ID는 공개하지 않습니다.',
-      ],
-      [
-        '관리자 열람 범위',
-        '관리자는 서비스 운영에 필요한 통계와 팀 승인·감사 기록을 열람할 수 있습니다.',
-      ],
-      [
-        '삭제 정책',
-        '실제 데이터 보관 기간과 삭제 절차는 사업단 정책이 확정되면 안내해야 합니다.',
-      ],
+    const roleChoice = signupRoleChoice(session)
+    const isStudent =
+      (roleChoice ? signupForm.role : session?.user?.role) === 'STUDENT'
+    const consentRequired = Boolean(session?.consent_required)
+    const login = session?.user?.login || ''
+    const steps = roleChoice ? ['role', 'info', 'consent'] : ['info', 'consent']
+    const stepBadge = (step) => (
+      <span className="signup-step-num" aria-hidden="true">
+        {steps.indexOf(step) + 1}
+      </span>
+    )
+    const consentDoc = (
+      <div className="signup-consent-doc">
+        <p className="signup-consent-lead">{SIGNUP_CONSENT_LEAD}</p>
+
+        {SIGNUP_CONSENT.map((section, index) => (
+          <div
+            className={
+              section.important
+                ? 'signup-consent-block signup-consent-important'
+                : 'signup-consent-block'
+            }
+            key={section.heading}
+          >
+            <h3 className="signup-consent-heading">
+              {index + 1}. {section.heading}
+            </h3>
+            <ul className="signup-consent-items">
+              {section.items.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    )
+    const roleOptions = [
+      {
+        value: 'STUDENT',
+        title: '학생',
+        description: '사업에 참여하는 학생입니다. 학번이 필요합니다.',
+        icon: (
+          <>
+            <path d="M12 4 2 9l10 5 10-5-10-5Z" />
+            <path d="M6 11.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5" />
+            <path d="M22 9v6" />
+          </>
+        ),
+      },
+      {
+        value: 'GUEST',
+        title: '일반',
+        description: '교수·직원 등. 교수는 일반으로 가입하면 관리자가 교수로 바꿔 드립니다.',
+        icon: (
+          <>
+            <circle cx="12" cy="8" r="3.5" />
+            <path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6" />
+          </>
+        ),
+      },
     ]
 
     return (
-      <>
-        <h1 className="page-title">회원가입</h1>
-
-        <Panel
-          title="가입 정보 입력"
-          description={`GitHub 계정 ${session?.user?.login || ''}으로 가입합니다. 학생이면 이름·학번·학과, 일반이면 이름·소속을 넣어야 가입이 끝납니다.`}
+      <div className="signup-page">
+        <form
+          className="signup-card"
+          aria-labelledby="signup-title"
+          onSubmit={(event) => {
+            event.preventDefault()
+            submitSignup()
+          }}
         >
-          <form
-            className="form-grid"
-            onSubmit={(event) => {
-              event.preventDefault()
-              submitSignup()
-            }}
-          >
-            <label>
-              이름
-              <input
-                required
-                maxLength={50}
-                autoComplete="name"
-                value={signupForm.name}
-                onChange={(event) =>
-                  setSignupForm({ ...signupForm, name: event.target.value })
-                }
-              />
-            </label>
+          <div className="signup-header">
+            <div className="signup-header-top">
+              <h1 id="signup-title" className="signup-title">
+                회원가입
+              </h1>
 
-            {!session?.registered && (
-              <fieldset className="role-choice">
-                <legend>가입 구분</legend>
-                <label>
-                  <input
-                    type="radio"
-                    name="signup-role"
-                    required
-                    checked={signupForm.role === 'STUDENT'}
-                    onChange={() => setSignupForm({ ...signupForm, role: 'STUDENT' })}
-                  />
-                  학생 (사업 참여 학생)
-                </label>
-                <label>
-                  <input
-                    type="radio"
-                    name="signup-role"
-                    required
-                    checked={signupForm.role === 'GUEST'}
-                    onChange={() => setSignupForm({ ...signupForm, role: 'GUEST' })}
-                  />
-                  일반 (교수·직원 등. 교수는 일반으로 가입하면 관리자가 교수로 바꿉니다)
-                </label>
+              {login && (
+                <p className="signup-account">
+                  <span className="signup-account-avatar" aria-hidden="true">
+                    {login.charAt(0).toUpperCase()}
+                  </span>
+                  <span className="signup-sr-only">로그인한 계정:</span>
+                  <span>GitHub</span>
+                  <span className="signup-account-dot" aria-hidden="true">
+                    ·
+                  </span>
+                  <strong className="signup-account-login">{login}</strong>
+                </p>
+              )}
+            </div>
+
+            <p className="signup-subtitle">
+              {roleChoice
+                ? consentRequired
+                  ? '가입 구분과 기본 정보를 입력하고 개인정보 수집·이용에 동의하면 가입이 끝납니다.'
+                  : '가입 구분과 기본 정보를 입력하면 가입이 끝납니다.'
+                : session?.registered
+                  ? '이미 가입한 계정입니다. 계속 이용하려면 가입 정보를 확인하고 개인정보 수집·이용에 동의해 주세요.'
+                  : '가입 정보가 더 필요합니다. 빠진 정보를 채우고 저장해 주세요.'}
+            </p>
+          </div>
+
+          {roleChoice && (
+            <div className="signup-section">
+              <fieldset className="signup-fieldset" aria-describedby="signup-role-help">
+                <legend className="signup-legend">
+                  <h2 className="signup-step-title">
+                    {stepBadge('role')}
+                    가입 구분
+                  </h2>
+                </legend>
+                <p className="signup-section-desc" id="signup-role-help">
+                  해당하는 쪽을 고르세요. 가입한 뒤에는 관리자만 바꿀 수 있습니다.
+                </p>
+
+                <div className="signup-role-grid">
+                  {roleOptions.map((option) => (
+                    <label className="signup-role" key={option.value}>
+                      <input
+                        type="radio"
+                        className="signup-role-input signup-sr-only"
+                        name="signup-role"
+                        value={option.value}
+                        required
+                        aria-labelledby={`signup-role-${option.value}`}
+                        aria-describedby={`signup-role-${option.value}-desc`}
+                        checked={signupForm.role === option.value}
+                        onChange={() =>
+                          setSignupForm({ ...signupForm, role: option.value })
+                        }
+                      />
+                      <span className="signup-role-card">
+                        <span className="signup-role-icon" aria-hidden="true">
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            {option.icon}
+                          </svg>
+                        </span>
+                        <span className="signup-role-check" aria-hidden="true">
+                          <svg
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                          </svg>
+                        </span>
+                        <span
+                          className="signup-role-title"
+                          id={`signup-role-${option.value}`}
+                        >
+                          {option.title}
+                        </span>
+                        <span
+                          className="signup-role-desc"
+                          id={`signup-role-${option.value}-desc`}
+                        >
+                          {option.description}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
               </fieldset>
-            )}
+            </div>
+          )}
 
-            {(signupForm.role || session?.user?.role) === 'STUDENT' && (
-              <label>
-                학번
+          <div className="signup-section">
+            <h2 className="signup-step-title">
+              {stepBadge('info')}
+              기본 정보
+            </h2>
+            <p className="signup-section-desc">
+              이름·학번·학과는 관리자와 교수만 볼 수 있고, 공개 화면에는 나오지 않습니다.
+            </p>
+
+            <div className="signup-fields">
+              <div className="signup-field">
+                <label className="signup-label" htmlFor="signup-name">
+                  이름
+                </label>
                 <input
+                  id="signup-name"
+                  className="signup-input"
                   required
-                  inputMode="numeric"
-                  pattern="[0-9]{6,12}"
-                  title="숫자 6~12자리"
-                  value={signupForm.student_id}
+                  maxLength={50}
+                  autoComplete="name"
+                  value={signupForm.name}
                   onChange={(event) =>
-                    setSignupForm({ ...signupForm, student_id: event.target.value.trim() })
+                    setSignupForm({ ...signupForm, name: event.target.value })
                   }
                 />
-              </label>
+              </div>
+
+              <div className="signup-field">
+                <label className="signup-label" htmlFor="signup-department">
+                  {isStudent ? '학과' : '학과(소속)'}
+                </label>
+                <input
+                  id="signup-department"
+                  className="signup-input"
+                  required
+                  maxLength={50}
+                  placeholder="예: 컴퓨터공학과"
+                  value={signupForm.department}
+                  onChange={(event) =>
+                    setSignupForm({ ...signupForm, department: event.target.value })
+                  }
+                />
+              </div>
+
+              {isStudent && (
+                <div className="signup-field signup-field-wide">
+                  <label className="signup-label" htmlFor="signup-student-id">
+                    학번
+                  </label>
+                  <input
+                    id="signup-student-id"
+                    className="signup-input signup-input-short"
+                    required
+                    inputMode="numeric"
+                    pattern="[0-9]{6,12}"
+                    title="숫자 6~12자리"
+                    aria-describedby="signup-student-id-help"
+                    value={signupForm.student_id}
+                    onChange={(event) =>
+                      setSignupForm({ ...signupForm, student_id: event.target.value.trim() })
+                    }
+                  />
+                  <p className="signup-help" id="signup-student-id-help">
+                    숫자 6~12자리. 한 학번은 한 GitHub 계정으로만 가입할 수 있습니다.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {roleChoice && !signupForm.role && (
+              <p className="signup-hint">
+                가입 구분에서 '학생'을 고르면 학번 입력 칸이 나옵니다.
+              </p>
+            )}
+          </div>
+
+          <div className="signup-section">
+            <h2 className="signup-step-title" id="signup-consent-title">
+              {stepBadge('consent')}
+              개인정보 수집·이용 동의
+            </h2>
+
+            {consentRequired ? (
+              <>
+                {consentDoc}
+                <label className="signup-agree">
+                  <input
+                    type="checkbox"
+                    className="signup-agree-input"
+                    required
+                    checked={signupForm.consent}
+                    onChange={(event) =>
+                      setSignupForm({ ...signupForm, consent: event.target.checked })
+                    }
+                  />
+                  <span>
+                    <strong className="signup-agree-tag">[필수]</strong> 위 개인정보
+                    수집·이용에 동의합니다.
+                  </span>
+                </label>
+              </>
+            ) : (
+              <>
+                <p className="signup-agree-done">
+                  이 계정은 이전에 안내한 내용으로 개인정보 수집·이용에 동의했습니다.
+                  현재 기준 안내는 아래에서 볼 수 있습니다.
+                </p>
+                <details className="signup-consent-more">
+                  <summary>현재 개인정보 수집·이용 안내 보기</summary>
+                  {consentDoc}
+                </details>
+              </>
+            )}
+          </div>
+
+          <div className="signup-actions">
+            {error && (
+              <p className="signup-form-error" role="alert">
+                {error}
+              </p>
             )}
 
-            <label>
-              {(signupForm.role || session?.user?.role) === 'STUDENT' ? '학과' : '학과(소속)'}
-              <input
-                required
-                maxLength={50}
-                value={signupForm.department}
-                onChange={(event) =>
-                  setSignupForm({ ...signupForm, department: event.target.value })
-                }
-              />
-            </label>
-
-            <label className="checkbox-field">
-              <input
-                type="checkbox"
-                required={Boolean(session?.consent_required)}
-                checked={signupForm.consent}
-                onChange={(event) =>
-                  setSignupForm({ ...signupForm, consent: event.target.checked })
-                }
-              />
-              아래 데이터 수집 및 공개 안내에 동의합니다
-            </label>
-
-            <div className="button-group">
-              <button className="primary-button" disabled={busy}>
-                가입 완료
-              </button>
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={logout}
-              >
-                취소하고 로그아웃
-              </button>
-            </div>
-          </form>
-        </Panel>
-
-        <h2 className="detail-heading">데이터 수집 및 공개 안내</h2>
-
-        {sections.map(([title, content]) => (
-          <Panel title={title} key={title}>
-            <p>{content}</p>
-          </Panel>
-        ))}
-      </>
+            <button
+              type="submit"
+              className="primary-button signup-submit"
+              disabled={busy}
+            >
+              {busy ? '처리 중...' : roleChoice ? '가입 완료' : '저장하고 계속하기'}
+            </button>
+            <button type="button" className="signup-logout" onClick={logout}>
+              취소하고 로그아웃
+            </button>
+          </div>
+        </form>
+      </div>
     )
   }
 
@@ -3509,6 +3786,11 @@ export default function App() {
     )
   }
 
+  // 가입 정보나 동의가 빠진 계정은 공개 화면 말고는 가입 화면을 본다
+  const signupActive =
+    Boolean(session?.profile_required || session?.consent_required) &&
+    !PUBLIC_PATHS.includes(path)
+
   function renderPage() {
     if (!loginChecked) {
       return (
@@ -3519,15 +3801,7 @@ export default function App() {
     }
 
     // 동의 안내는 학생 화면에만. 공개 화면(설치 가이드, 설치 완료 등)은 그대로 보여 준다
-    const publicPage = [
-      '/',
-      '/guide/install',
-      '/teams/public',
-      '/install/complete',
-      ADMIN_ENTRY,
-    ].includes(path)
-
-    if ((session?.profile_required || session?.consent_required) && !publicPage) {
+    if (signupActive) {
       return renderSignup()
     }
 
@@ -3667,7 +3941,9 @@ export default function App() {
             {role !== 'PUBLIC' && (
               <span className="role-badge">
                 {session?.user
-                  ? `${session.user.name || session.user.login} · ${ROLE_LABELS[role] || role}`
+                  ? `${session.user.name || session.user.login} · ${
+                      signupRoleChoice(session) ? '가입 전' : ROLE_LABELS[role] || role
+                    }`
                   : ROLE_LABELS[role] || role}
                 {isPreview ? ' 미리보기' : ''}
               </span>
@@ -3704,7 +3980,7 @@ export default function App() {
           </div>
         )}
 
-        {error && (
+        {error && !signupActive && (
           <div
             className="error"
             role="alert"
