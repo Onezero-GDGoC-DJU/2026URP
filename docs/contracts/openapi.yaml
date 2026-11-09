@@ -604,7 +604,7 @@ paths:
                                 week_start: { type: string, format: date, description: "주 시작일 (월요일, 서울 시간)" }
                       by_actor:
                         type: array
-                        description: 작성자별 전체 기간 합계. 활동 수(세 종류 합)가 많은 순, 같으면 login 순
+                        description: 작성자별 전체 기간 합계. 활동 수(리뷰 포함 전체)가 많은 순, 같으면 login 순
                         items:
                           allOf:
                             - { $ref: "#/components/schemas/Counts" }
@@ -620,15 +620,17 @@ paths:
                         description: 최근 활동 최대 30건, occurred_at 최신순
                         items:
                           type: object
-                          required: [kind, ref, actor_login, title, state, occurred_at, url]
+                          required: [kind, ref, actor_login, title, state, occurred_at, url, merged_at, parent_ref]
                           properties:
                             kind: { $ref: "#/components/schemas/ActivityKind" }
-                            ref: { type: string, description: "COMMIT: SHA, PR/ISSUE: 번호" }
+                            ref: { type: string, description: "COMMIT: SHA, PR/ISSUE: 번호, REVIEW: 리뷰 ID" }
                             actor_login: { type: [string, "null"] }
-                            title: { type: [string, "null"], description: 커밋은 메시지 첫 줄 }
-                            state: { type: [string, "null"], description: "PR: open/closed/merged, ISSUE: open/closed, COMMIT: null" }
-                            occurred_at: { type: string, format: date-time }
+                            title: { type: [string, "null"], description: "커밋은 메시지 첫 줄, REVIEW는 null" }
+                            state: { type: [string, "null"], description: "PR: open/closed/merged, ISSUE: open/closed, REVIEW: approved/changes_requested/commented/dismissed, COMMIT: null" }
+                            occurred_at: { type: string, format: date-time, description: "커밋 시각, PR·이슈 생성 시각, 리뷰 제출 시각" }
                             url: { type: [string, "null"] }
+                            merged_at: { type: [string, "null"], format: date-time, description: "PR 병합 시각. PR이 아니거나 병합 전이면 null" }
+                            parent_ref: { type: [string, "null"], description: "REVIEW가 속한 PR 번호. 그 밖은 null" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1273,7 +1275,7 @@ components:
 
     InstallationStatus: { type: string, enum: [ACTIVE, SUSPENDED, REMOVED] }
     RepoStatus: { type: string, enum: [LINKED, UNLINKED] }
-    ActivityKind: { type: string, enum: [COMMIT, PR, ISSUE] }
+    ActivityKind: { type: string, enum: [COMMIT, PR, ISSUE, REVIEW] }
     Role:
       type: string
       enum: [SUPER_ADMIN, ADMIN, PROFESSOR, STUDENT, GUEST]
@@ -1390,6 +1392,7 @@ components:
         commits: { type: integer, minimum: 0 }
         prs: { type: integer, minimum: 0 }
         issues: { type: integer, minimum: 0 }
+        reviews: { type: integer, minimum: 0, description: "PR 리뷰 수 (REVIEW 활동, 관리자 통계에만 있음)" }
 
     AdminUser:
       description: 참여자(GitHub 계정) 목록 한 행. GET /api/admin/users 항목이자 PATCH /api/admin/users/{user_id} 응답의 item

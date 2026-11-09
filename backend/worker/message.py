@@ -23,9 +23,10 @@ class Message:
     def parse(cls, body):
         if not isinstance(body, dict) or type(body.get('schema_version')) is not int or body['schema_version'] != 1:
             raise ValueError('Unsupported message schema')
-        if body.get('source') not in ('webhook', 'reconcile', 'backfill'):
+        if body.get('source') != 'webhook':  # backfill·reconcile은 큐를 쓰지 않는다 (공통 명세 C-2)
             raise ValueError('Unsupported source')
-        if body.get('event') not in ('installation', 'installation_repositories', 'push', 'pull_request', 'issues'):
+        if body.get('event') not in ('installation', 'installation_repositories', 'push', 'pull_request',
+                                     'pull_request_review', 'issues'):
             raise ValueError('Unsupported event')
         delivery = body.get('delivery_id')
         key = body.get('s3_key')

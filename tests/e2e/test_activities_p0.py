@@ -85,6 +85,17 @@ def test_pull_request_keeps_latest_state(target, db, repo):
     assert prs["7"]["title"] == "로그인 화면 추가"
 
 
+def test_pull_request_review_is_stored_with_its_pull_request(target, db, repo):
+    """PR 리뷰(공통 명세 C-3·C-4): 리뷰 ID가 ref, PR 번호가 parent_ref, 본문은 저장하지 않는다."""
+    _send(target, db, repo, "pull_request.closed")
+    _send(target, db, repo, "pull_request_review.submitted")
+    row = db.execute("select ref, parent_ref, actor_login, title, state from activities "
+                     "where repo_id = %s and kind = 'REVIEW'", (repo[1],)).fetchall()
+    assert row == [("60000001", "7", "example-student", None, "approved")]
+    assert db.execute("select merged_at is not null from activities where repo_id = %s and kind = 'PR'",
+                      (repo[1],)).fetchone() == (True,)
+
+
 def test_issue_keeps_latest_state(target, db, repo):
     """같은 이슈(#12)가 열리고 닫히면 1행이고 state는 closed."""
     _send(target, db, repo, "issues.opened")
@@ -97,7 +108,7 @@ def test_issue_keeps_latest_state(target, db, repo):
 
 def test_no_email_body_or_diff_stored(target, db, repo):
     """명세 7-2, 9장: 이메일, 커밋 메시지 본문(둘째 줄 이후), PR/이슈 본문은 DB에 남지 않는다."""
-    for name in ("push", "pull_request.opened", "issues.opened"):
+    for name in ("push", "pull_request.opened", "pull_request_review.submitted", "issues.opened"):
         _send(target, db, repo, name)
     dump = " ".join(str(v) for (v,) in db.execute(
         "select row_to_json(a)::text from activities a where repo_id = %s", (repo[1],)).fetchall())

@@ -82,9 +82,14 @@ python -m pytest -v backend/worker/tests
   - fixture: `push`, `pull_request.opened/closed`, `issues.opened/closed` (`./sgd send push`). 이메일과 여러 줄 커밋 메시지가 일부러 들어 있다
   - 완료 기준: `tests/e2e/test_activities_p0.py`가 skip에서 통과로 바뀐다. 워커가 push를 `IGNORED`로 기록하는 동안(M1)은 skip
   - LINKED가 아닌 repo의 이벤트는 저장하지 않는다 (수신부 e2e가 미등록 repo의 push를 보낸다)
+- PR 리뷰와 병합 시각 (11/9, 공통 명세 C-3·C-4·D-5, `V9__reviews_merged_at.sql`)
+  - `pull_request_review`의 submitted·edited·dismissed → `kind = 'REVIEW'`, `ref` = 리뷰 ID, `parent_ref` = PR 번호, 작성자 = review.user, 제목 NULL, 상태 소문자, `occurred_at` = 제출 시각. PENDING과 리뷰 본문은 저장하지 않는다. dismissed는 최종 상태
+  - PR의 `merged_at`을 저장한다. 값이 없는 이벤트(늦게 온 opened 등)는 지우지 않는다
+  - backfill도 PR마다 `/pulls/{번호}/reviews`를 읽어(최근 PR 300개) 같은 행을 만든다. V9를 적용하면 이미 끝난 backfill이 한 번 더 돈다 (과거 리뷰·병합 시각 채우기, 중복 없음)
+  - fixture: `pull_request_review.submitted`
 - P1 backfill (11/4 앞당김, `backfill.py`, `V3__backfill_jobs.sql`): App 설치 전 과거 활동을 가져온다
   - repo가 LINKED가 되면(이 기능 전부터 있던 repo 포함) `backfill_jobs`에 작업이 생기고, 큐가 비었을 때 15초씩 처리한다
-  - GitHub API로 커밋(기본 브랜치 + 다른 브랜치 최대 30개), PR, 이슈를 읽어 webhook과 같은 규칙(`activities.upsert`)으로 저장. 이메일·작성자 이름·본문은 저장하지 않는다
+  - GitHub API로 커밋(기본 브랜치 + 다른 브랜치 최대 30개), PR, PR 리뷰, 이슈를 읽어 webhook과 같은 규칙(`activities.upsert`)으로 저장. 큐와 S3 원본은 쓰지 않는다. 이메일·작성자 이름·본문은 저장하지 않는다
   - 기간 `BACKFILL_DAYS` (기본 0 = 전체 기록), 목록 하나당 최대 3,000건. App 키(`github-app-key`)가 없으면 꺼진다
   - '전체 저장소(all)'로 설치한 경우는 가져오지 않는다 (설치 이후 활동만 수집). 나중에 팀 저장소만 고르도록 바꾸면 그때 가져온다
   - 실패하면 10분×시도 횟수 뒤 다시, 5번째면 FAILED(하루 뒤 다시 대상). 저장소 자체가 없으면(404) 바로 FAILED.

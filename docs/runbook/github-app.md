@@ -38,7 +38,8 @@
 
 Organization permissions, Account permissions: 모두 No access (이메일 권한 불필요: 이메일을 저장하지 않는다).
 
-**Subscribe to events**: ✔ Push, ✔ Pull request, ✔ Issues (권한을 먼저 고르면 나타난다. installation 계열은 자동 수신)
+**Subscribe to events**: ✔ Push, ✔ Pull request, ✔ Pull request review, ✔ Issues (권한을 먼저 고르면 나타난다. installation 계열은 자동 수신).
+이미 만든 App은 Settings → Permissions & events에서 Pull request review만 켜면 된다 (11/9 추가. 권한이 그대로라 설치자 재승인이 필요 없다)
 
 **Where can this GitHub App be installed?**: **Any account** (다른 계정/조직 참여자 설치, 명세 5장)
 

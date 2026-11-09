@@ -283,6 +283,7 @@ const ACTIVITY_KIND = {
   COMMIT: 'Commit',
   PR: 'PR',
   ISSUE: 'Issue',
+  REVIEW: '리뷰',
 }
 
 // 내부 코드값을 화면에 보여 줄 말로
@@ -292,7 +293,15 @@ const INSTALL_STATUS = { ACTIVE: '설치됨', SUSPENDED: '일시 중지', REMOVE
 const ACCOUNT_TYPE = { User: '개인', Organization: '조직' }
 const REPO_SELECTION = { selected: '선택한 저장소', all: '모든 저장소' }
 const REPO_STATUS = { LINKED: '수집 중', UNLINKED: '제외됨' }
-const ITEM_STATE = { open: '열림', closed: '닫힘', merged: '병합' }
+const ITEM_STATE = {
+  open: '열림',
+  closed: '닫힘',
+  merged: '병합',
+  approved: '승인',
+  changes_requested: '변경 요청',
+  commented: '코멘트',
+  dismissed: '철회',
+}
 const AUDIT_ACTIONS = {
   ADMIN_LOGIN: '운영자 로그인',
   ADMIN_LOGIN_FAILED: '운영자 로그인 실패',
@@ -2362,6 +2371,10 @@ export default function App() {
             value={totals.issues}
           />
           <Metric
+            title="리뷰"
+            value={totals.reviews}
+          />
+          <Metric
             title="등록 저장소"
             value={totals.repos}
           />
@@ -2574,28 +2587,31 @@ export default function App() {
                 title="Issue (열림)"
                 value={`${numberOf(detail, 'issues')} (${numberOf(detail, 'issues_open')})`}
               />
+              <Metric title="리뷰" value={detail.reviews} />
               <Metric title="참여자" value={detail.contributors} />
             </div>
 
             <h3 className="detail-heading">주간 활동 (최근 12주)</h3>
             <DataTable
-              headers={['주 시작(월)', 'Commit', 'PR', 'Issue']}
+              headers={['주 시작(월)', 'Commit', 'PR', 'Issue', '리뷰']}
               rows={(detail.weekly || []).map((week) => [
                 week.week_start,
                 week.commits,
                 week.prs,
                 week.issues,
+                numberOf(week, 'reviews'),
               ])}
             />
 
             <h3 className="detail-heading">참여자별</h3>
             <DataTable
-              headers={['GitHub', 'Commit', 'PR', 'Issue', '최근 활동']}
+              headers={['GitHub', 'Commit', 'PR', 'Issue', '리뷰', '최근 활동']}
               rows={(detail.by_actor || []).map((actor) => [
                 actor.name ? `${actor.login} (${actor.name})` : actor.login,
                 actor.commits,
                 actor.prs,
                 actor.issues,
+                numberOf(actor, 'reviews'),
                 formatDate(actor.last_activity_at),
               ])}
             />
@@ -2605,7 +2621,10 @@ export default function App() {
               headers={['시각', '종류', '제목', '작성자', '상태']}
               rows={(detail.recent || []).map((item) => {
                 const link = safeLink(item.url)
-                const label = item.title || item.ref
+                const label =
+                  item.kind === 'REVIEW'
+                    ? `PR #${item.parent_ref} 리뷰`
+                    : item.title || item.ref
 
                 return [
                   formatDate(item.occurred_at),

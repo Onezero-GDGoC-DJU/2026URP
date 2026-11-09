@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Onezero-GDGoC-DJU/2026URP/docs/contracts/sqs-message.schema.json",
   "title": "SQS 이벤트 메시지 (명세 7-1, schema_version 1)",
-  "description": "수신 Lambda(또는 reconcile/backfill)가 student-github-dashboard-events 큐에 넣는 메시지. 본문 대신 S3 raw 포인터만 담는다. 워커는 모르는 필드를 무시하고, schema_version이 다르면 처리하지 않고 로그를 남긴다.",
+  "description": "수신 Lambda가 student-github-dashboard-events 큐에 넣는 메시지. 과거 기록 가져오기(backfill)와 reconcile은 큐를 쓰지 않고 GitHub API로 읽어 activities에 바로 upsert한다 (공통 명세 C-2). 본문 대신 S3 raw 포인터만 담는다. 워커는 모르는 필드를 무시하고, schema_version이 다르면 처리하지 않고 로그를 남긴다.",
   "type": "object",
   "required": [
     "schema_version",
@@ -18,9 +18,7 @@
     },
     "source": {
       "enum": [
-        "webhook",
-        "reconcile",
-        "backfill"
+        "webhook"
       ]
     },
     "delivery_id": {
@@ -34,9 +32,10 @@
         "installation_repositories",
         "push",
         "pull_request",
+        "pull_request_review",
         "issues"
       ],
-      "description": "X-GitHub-Event 값. 수신 Lambda는 이 다섯 가지만 큐에 넣고, 그 외 이벤트(ping 등)는 저장하지 않고 200으로 응답한다. 워커는 M1에서 push/pull_request/issues를 IGNORED로 기록한다."
+      "description": "X-GitHub-Event 값. 수신 Lambda는 이 여섯 가지만 큐에 넣고, 그 외 이벤트(ping 등)는 저장하지 않고 200으로 응답한다. pull_request_review는 submitted·edited·dismissed만 활동(REVIEW)으로 저장한다."
     },
     "s3_key": {
       "type": "string",

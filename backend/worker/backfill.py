@@ -1,10 +1,12 @@
 """과거 활동 가져오기 (backfill. 명세 P1을 11/4에 앞당김).
 
 repo가 LINKED가 되면 backfill_jobs에 작업이 생긴다 (sweep). 이 기능 전부터 있던 repo도 같다.
-worker는 큐가 한가할 때 작업을 하나씩 잡아 GitHub API로 커밋(모든 브랜치), PR, 이슈를 읽고
-webhook과 같은 규칙(activities.upsert)으로 저장한다.
+worker는 큐가 한가할 때 작업을 하나씩 잡아 GitHub API로 커밋(모든 브랜치), PR, 이슈, 리뷰를 읽고
+webhook과 같은 규칙(activities.upsert)으로 저장한다. 큐와 S3 원본은 쓰지 않는다 (공통 명세 C-2).
 
-- 저장하는 것은 webhook과 같다: SHA/번호, 로그인·ID, 제목(커밋은 첫 줄), 상태, 시각, URL.
+- 저장하는 것은 webhook과 같다: SHA/번호/리뷰 ID, 로그인·ID, 제목(커밋은 첫 줄), 상태, 시각, URL,
+  PR 병합 시각, 리뷰가 속한 PR 번호.
+- 리뷰는 가져온 PR마다 /pulls/{번호}/reviews를 읽는다 (최근 PR부터 MAX_REVIEW_PULLS개).
   이메일, 작성자 이름, 커밋 메시지 본문, PR/이슈 본문, diff는 저장하지 않는다 (명세 9장).
 - 기간: BACKFILL_DAYS (0 = 전체 기록, 기본). 목록 하나당 최대 MAX_PAGES쪽(100건씩)만 읽는다.
 - '전체 저장소(all)'로 설치된 경우는 과거 기록을 가져오지 않는다. 설치 가이드는 팀 저장소만 고르게 하고,
@@ -29,6 +31,7 @@ from .message import timestamp
 PER_PAGE = 100
 MAX_PAGES = 30          # 목록 하나당 최대 3,000건
 MAX_BRANCHES = 30       # 기본 브랜치 말고 더 읽는 브랜치 수
+MAX_REVIEW_PULLS = 300  # 리뷰를 읽는 PR 수 (PR마다 API 호출 1번 이상)
 MAX_ATTEMPTS = 5
 RETRY_DELAY = timedelta(minutes=10)
 LEASE = timedelta(minutes=15)   # 처리 중 워커가 멈추면 이 시간 뒤 다시 잡는다
@@ -121,7 +124,8 @@ def run_job(conn, github, job):
         _finish(conn, repo_id, 'DONE', items=len(rows), error='truncated' if notes.get('truncated') else None)
     emit('backfill_finished', repo_id=repo_id, truncated=bool(notes.get('truncated')), fork=bool(notes.get('fork')),
          commits=sum(row[0] == 'COMMIT' for row in rows), prs=sum(row[0] == 'PR' for row in rows),
-         issues=sum(row[0] == 'ISSUE' for row in rows), seconds=round(time.monotonic() - started, 1))
+         issues=sum(row[0] == 'ISSUE' for row in rows), reviews=sum(row[0] == 'REVIEW' for row in rows),
+         seconds=round(time.monotonic() - started, 1))
     return 'DONE'
 
 
@@ -141,8 +145,10 @@ def fetch(github, installation_id, full_name, since, notes=None):
                 commit_since = max(since, forked) if since else forked
             except ValueError:
                 pass
+    pulls = _item_rows(github, token, repo, since, 'PR', notes)
     return (_commit_rows(github, token, repo, commit_since, notes)
-            + _item_rows(github, token, repo, since, 'PR', notes)
+            + pulls
+            + _review_rows(github, token, repo, [row[1] for row in pulls], notes)
             + _item_rows(github, token, repo, since, 'ISSUE', notes))
 
 
@@ -228,6 +234,21 @@ def _item_rows(github, token, repo, since, kind, notes=None):
         if error.status in (404, 410):  # PR이나 이슈를 끈 저장소 (저장소 자체는 위에서 확인함)
             return rows
         raise
+    return rows
+
+
+def _review_rows(github, token, repo, numbers, notes=None):
+    """PR 번호들(최근 것부터)의 리뷰. PENDING은 activities.review_row가 걸러낸다."""
+    if len(numbers) > MAX_REVIEW_PULLS and notes is not None:
+        notes['truncated'] = True
+    rows = []
+    for number in numbers[:MAX_REVIEW_PULLS]:
+        try:
+            for batch in _pages(github, token, f'{repo}/pulls/{number}/reviews', {}, notes):
+                rows.extend(row for row in (activities.review_row(item, number) for item in batch) if row)
+        except GitHubError as error:
+            if error.status not in (404, 410):  # 읽는 사이 지워진 PR
+                raise
     return rows
 
 

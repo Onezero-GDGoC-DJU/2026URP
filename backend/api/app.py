@@ -448,6 +448,7 @@ SELECT r.repo_id, r.full_name, r.is_private, r.status, r.installation_id, r.proj
        count(*) FILTER (WHERE a.kind = 'PR' AND a.state = 'merged') AS prs_merged,
        count(*) FILTER (WHERE a.kind = 'ISSUE') AS issues,
        count(*) FILTER (WHERE a.kind = 'ISSUE' AND a.state = 'open') AS issues_open,
+       count(*) FILTER (WHERE a.kind = 'REVIEW') AS reviews,
        count(DISTINCT coalesce(a.actor_login, a.actor_github_id::text)) AS contributors,
        max(a.occurred_at) AS last_activity_at
 FROM repos r
@@ -484,6 +485,7 @@ def admin_overview(request: Request):
                count(*) FILTER (WHERE kind = 'PR' AND state = 'merged') AS prs_merged,
                count(*) FILTER (WHERE kind = 'ISSUE') AS issues,
                count(*) FILTER (WHERE kind = 'ISSUE' AND state = 'closed') AS issues_closed,
+               count(*) FILTER (WHERE kind = 'REVIEW') AS reviews,
                count(DISTINCT coalesce(actor_login, actor_github_id::text)) AS contributors,
                max(occurred_at) AS last_activity_at
         FROM activities""", one=True)
@@ -492,6 +494,7 @@ def admin_overview(request: Request):
                count(*) FILTER (WHERE kind = 'COMMIT') AS commits,
                count(*) FILTER (WHERE kind = 'PR') AS prs,
                count(*) FILTER (WHERE kind = 'ISSUE') AS issues,
+               count(*) FILTER (WHERE kind = 'REVIEW') AS reviews,
                count(DISTINCT repo_id) AS active_repos
         FROM activities WHERE occurred_at >= now() - interval '12 weeks'
         GROUP BY 1 ORDER BY 1""")
@@ -833,7 +836,8 @@ def admin_repo(request: Request, repo_id: int = Path(ge=1, le=MAX_ID)):
         SELECT date_trunc('week', occurred_at AT TIME ZONE 'Asia/Seoul')::date AS week_start,
                count(*) FILTER (WHERE kind = 'COMMIT') AS commits,
                count(*) FILTER (WHERE kind = 'PR') AS prs,
-               count(*) FILTER (WHERE kind = 'ISSUE') AS issues
+               count(*) FILTER (WHERE kind = 'ISSUE') AS issues,
+               count(*) FILTER (WHERE kind = 'REVIEW') AS reviews
         FROM activities WHERE repo_id = %s AND occurred_at >= now() - interval '12 weeks'
         GROUP BY 1 ORDER BY 1""", (repo_id,))
     by_actor = query("""
@@ -841,12 +845,13 @@ def admin_repo(request: Request, repo_id: int = Path(ge=1, le=MAX_ID)):
                count(*) FILTER (WHERE a.kind = 'COMMIT') AS commits,
                count(*) FILTER (WHERE a.kind = 'PR') AS prs,
                count(*) FILTER (WHERE a.kind = 'ISSUE') AS issues,
+               count(*) FILTER (WHERE a.kind = 'REVIEW') AS reviews,
                max(a.occurred_at) AS last_activity_at
         FROM activities a LEFT JOIN users u ON lower(u.login) = lower(a.actor_login) AND u.github_id IS NOT NULL
         WHERE a.repo_id = %s
         GROUP BY 1 ORDER BY count(*) DESC, 1""", (repo_id,))
     recent = query("""
-        SELECT kind, ref, actor_login, title, state, occurred_at, url
+        SELECT kind, ref, actor_login, title, state, occurred_at, url, merged_at, parent_ref
         FROM activities WHERE repo_id = %s ORDER BY occurred_at DESC, id DESC LIMIT 30""", (repo_id,))
     return {**rows[0], "weekly": [isoformat_row(w) for w in weekly],
             "by_actor": [isoformat_row(a) for a in by_actor], "recent": [isoformat_row(a) for a in recent]}
