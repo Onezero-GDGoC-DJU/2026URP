@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 SCHEMA_VERSION = 1
 # 7-1 계약의 event 값. 그 외(ping 등)는 서명만 확인하고 저장하지 않는다.
 CONTRACT_EVENTS = frozenset(
-    {"installation", "installation_repositories", "push", "pull_request", "issues"}
+    {"installation", "installation_repositories", "push", "pull_request", "pull_request_review", "issues"}
 )
 RAW_EVENT_TAG = "kind=raw-event"  # S3 수명주기(90일 삭제) 대상 표시
 SECRET_TTL_SECONDS = 300

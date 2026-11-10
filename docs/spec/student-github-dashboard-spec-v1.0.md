@@ -9,7 +9,7 @@ student-github-dashboard는 참여자가 GitHub App을 설치하면 repo 활동(
 **확정(변경 시 3인 합의 필요)**
 
 - 구조는 제안서(PDF) 그대로: API Gateway → Lambda → SQS(+DLQ) → EC2 워커 → RDS, 원본은 S3 보관
-- 인증은 GitHub 로그인, 별도 회원가입 없음. 공개 화면에는 **승인된 팀명과 집계만** 노출
+- 인증은 GitHub 로그인. 처음 로그인하면 가입 구분(학생·일반)과 이름·학번·학과를 넣고 개인정보 수집·이용에 동의해야 가입이 끝난다 (11/4). 운영자는 별도 ID/PW + OTP 계정. 공개 화면에는 **승인된 팀명과 집계만** 노출
 - 공개용 데이터와 관리용 데이터는 분리 생성 (공개는 S3 정적 JSON)
 - 커스텀 도메인은 쓰지 않는다(무과금 원칙, 2장). 주소는 CloudFront 기본 도메인
 - 이미지 저장소는 ECR 대신 GHCR(GitHub Container Registry)
@@ -24,7 +24,7 @@ student-github-dashboard는 참여자가 GitHub App을 설치하면 repo 활동(
 | M1 | 11/5 | 수신(서명 검증, S3, SQS), `installation*` 이벤트 처리, 설치/repo 저장, 조회 API |
 | P0 | 11/19 | push/PR/issue 멱등 upsert, 활동 조회 API, GitHub 로그인, 팀/프로젝트/repo 등록, 프로젝트 활동 화면, 공개 요약, 알람 |
 | P1 | 11/26 | backfill, reconcile, 공개 스냅샷 + 안전 검증, 관리자 화면(팀명 승인, 무활동, 파이프라인 상태), 팀 초대, 탈퇴/삭제 |
-| P2 | 여력 시 | 일정/마일스톤, 리뷰·코멘트 이벤트, 주간 리포트 |
+| P2 | 여력 시 | 일정/마일스톤, 코멘트 이벤트, 주간 리포트 (PR 리뷰는 공통 명세 D-5로 제출 전에 앞당김) |
 
 ## 2. 무과금 원칙
 
@@ -142,7 +142,7 @@ student-github-dashboard는 참여자가 GitHub App을 설치하면 repo 활동(
 | 소유자 | GitHub **조직**(개인 계정 금지), Owner 최소 2명 |
 | 공개 여부 | Public (다른 계정/조직 참여자가 설치하려면 필요) |
 | 권한 (모두 Read-only) | Metadata, Contents, Pull requests, Issues |
-| 구독 이벤트 | push, pull\_request, issues (installation 계열은 기본 수신) |
+| 구독 이벤트 | push, pull\_request, pull\_request\_review, issues (installation 계열은 기본 수신. 리뷰는 11/9 추가, 권한 추가 없음) |
 | Webhook URL | API Gateway 기본 주소 `.../webhook` |
 | Webhook secret | 랜덤 32바이트 이상 → SSM `/student-github-dashboard/webhook-secret` |
 | 사용자 인증(OAuth) | P0에서 사용. 지금 활성화하고 callback은 `https://<CloudFront 도메인>/auth/github/callback`으로 나중에 수정 |
@@ -171,6 +171,7 @@ student-github-dashboard는 참여자가 GitHub App을 설치하면 repo 활동(
 | `installation.deleted` | REMOVED 처리 |
 | `installation.suspend/unsuspend` | 상태 반영 |
 | push, pull\_request, issues | M1에서는 S3 보관만, 처리는 P0 |
+| pull\_request\_review | submitted·edited·dismissed를 REVIEW 활동으로 저장 (11/9, 공통 명세 C-3) |
 
 - repo는 숫자 `repo_id`가 키이고, `delivery_id`로 중복 처리를 막는다.
 - 커밋 이메일 등 개인정보는 DB에 넣지 않는다.
@@ -205,14 +206,14 @@ student-github-dashboard는 참여자가 GitHub App을 설치하면 repo 활동(
 
 ### 7-1. SQS 메시지
 
-본문 대신 S3 포인터만 담는다(SQS 메시지는 256KB 제한).
+본문 대신 S3 포인터만 담는다(SQS 메시지는 256KB 제한). 과거 기록 가져오기(backfill)와 reconcile은 큐를 쓰지 않고 GitHub API로 읽어 activities에 바로 upsert한다 (공통 명세 C-2, 11/9).
 
 ```json
 {
   "schema_version": 1,
-  "source": "webhook | reconcile | backfill",
+  "source": "webhook",
   "delivery_id": "X-GitHub-Delivery 값",
-  "event": "installation | installation_repositories | push | pull_request | issues",
+  "event": "installation | installation_repositories | push | pull_request | pull_request_review | issues",
   "s3_key": "2026-11-02/<delivery_id>.json",
   "received_at": "2026-11-02T01:23:45Z"
 }
@@ -235,12 +236,15 @@ users(id, github_id UNIQUE, login, role ['ADMIN','PROFESSOR','STUDENT'], consent
 teams(id, name UNIQUE, status ['PENDING','APPROVED','REJECTED'], created_by)
 team_members(team_id, user_id, role ['LEADER','MEMBER'])
 projects(id, team_id, title, status, starts_on, ends_on)
-activities(id, repo_id, kind ['COMMIT','PR','ISSUE'], ref, actor_github_id,
-           actor_login, title, state, occurred_at, url, UNIQUE(repo_id, kind, ref))
+activities(id, repo_id, kind ['COMMIT','PR','ISSUE','REVIEW'], ref, actor_github_id,
+           actor_login, title, state, occurred_at, url, merged_at, parent_ref,
+           UNIQUE(repo_id, kind, ref))
 audit_logs(id, actor_user_id, action, target, at)
 ```
 
-- `ref`는 커밋이면 SHA, PR/이슈면 번호다. 같은 키가 다시 오면 최신 상태로 덮어쓴다(upsert).
+- `ref`는 커밋이면 SHA, PR/이슈면 번호, 리뷰면 리뷰 ID다. 같은 키가 다시 오면 최신 상태로 덮어쓴다(upsert). 늦게 도착한 이벤트는 최신 상태를 되돌리지 않고, PR의 merged와 리뷰의 dismissed는 최종 상태다.
+- 리뷰(REVIEW, 11/9): `pull_request_review`의 submitted·edited·dismissed와 REST `/pulls/{번호}/reviews`에서 읽고 두 경로의 결과는 같다. 작성자는 review.user, 제목은 NULL, 상태는 소문자(approved/changes\_requested/commented/dismissed), `occurred_at`은 제출 시각, `parent_ref`는 PR 번호. PENDING 리뷰와 리뷰 본문은 저장하지 않는다.
+- `merged_at`(11/9): PR 병합 시각. `pull_request.merged_at`과 REST `/pulls`에서 읽고, 값이 없는 이벤트는 저장된 값을 지우지 않는다.
 - repo는 이름이 아니라 숫자 `repo_id`로 식별하며, repo 하나는 프로젝트 하나에만 연결된다.
 - `title`은 커밋 메시지 첫 줄만 저장한다. 이메일과 diff는 저장하지 않는다.
 - 설치가 삭제(REMOVED)되면 해당 repo의 수집을 중단하고, 데이터 삭제는 보관 정책(9장)에 따른다.

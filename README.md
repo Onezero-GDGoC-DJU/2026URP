@@ -38,7 +38,7 @@ GitHub ──webhook──▶ API Gateway ─▶ Lambda(서명 검증) ─▶ S3
 ./sgd use aws    # 대상 전환 → 이후 up/test/send/status가 AWS로 동작 (up은 초기 세팅 자동)
 ```
 
-api/worker 코드는 각 폴더의 `Dockerfile`로 로컬 스택과 AWS(EC2)에 같은 이미지가 올라간다. worker는 M1 설치 이벤트를 DB에 저장하며, api는 아직 임시 stub이다.
+api/worker 코드는 각 폴더의 `Dockerfile`로 로컬 스택과 AWS(EC2)에 같은 이미지가 올라간다. worker는 설치·push·PR·PR 리뷰·이슈 이벤트를 DB에 저장하고, api는 로그인·가입·관리자 화면 API를 제공한다.
 
 ## 일정
 

@@ -591,3 +591,28 @@ def test_expired_sessions_stay_dead_after_the_expiry_is_extended(client, db):
                      (park,))
     assert park_client.post("/auth/logout").status_code == 204
     assert count(park) == 0  # 만료된 계정의 세션도 로그아웃하면 서버에서 지운다
+
+
+def test_admin_stats_count_reviews_and_show_their_pull_request(client, db):
+    admin = github_user(db, 30201, "stats-admin", "ADMIN", "사업단", None, "SW중심대학사업단")
+    with db() as conn:
+        conn.execute("""INSERT INTO installations (installation_id, account_login, account_id, account_type,
+                                                   repo_selection, status, installed_at)
+                        VALUES (91, 'team', 92, 'Organization', 'selected', 'ACTIVE', now())""")
+        conn.execute("""INSERT INTO repos (repo_id, installation_id, full_name, is_private, status)
+                        VALUES (93, 91, 'team/app', false, 'LINKED')""")
+        conn.execute("""INSERT INTO activities (repo_id, kind, ref, actor_login, title, state, occurred_at, merged_at,
+                                                parent_ref)
+                        VALUES (93, 'PR', '7', 'kim', '로그인', 'merged', now() - interval '2 hours',
+                                now() - interval '1 hour', NULL),
+                               (93, 'REVIEW', '501', 'lee', NULL, 'approved', now(), NULL, '7')""")
+    github_login(client, admin)
+    detail = client.get("/api/admin/repos/93").json()
+    assert (detail["prs"], detail["prs_merged"], detail["reviews"]) == (1, 1, 1)
+    assert {a["login"]: a["reviews"] for a in detail["by_actor"]} == {"lee": 1, "kim": 0}
+    review = detail["recent"][0]
+    assert (review["kind"], review["ref"], review["parent_ref"], review["title"], review["state"]) == (
+        "REVIEW", "501", "7", None, "approved")
+    assert detail["recent"][1]["merged_at"] is not None and detail["weekly"][-1]["reviews"] == 1
+    assert client.get("/api/admin/overview").json()["totals"]["reviews"] == 1
+

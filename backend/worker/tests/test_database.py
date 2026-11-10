@@ -55,7 +55,7 @@ def send(processor, name, delivery=None, payload=None, event=None):
 def test_migrations_can_restart_and_match_contract(database):
     with database() as conn:
         migrate(conn)
-        assert conn.execute('SELECT count(*) FROM worker_schema_migrations').fetchone() == (8,)
+        assert conn.execute('SELECT count(*) FROM worker_schema_migrations').fetchone() == (9,)
         actual = conn.execute('''SELECT table_name, column_name, data_type, is_nullable
             FROM information_schema.columns WHERE table_schema = current_schema()
             AND table_name <> 'worker_schema_migrations'
@@ -133,7 +133,7 @@ def test_database_failure_rolls_back_claim_and_partial_rows_then_retries(databas
     assert send(processor, 'installation.created', 'retry-me') == 'PROCESSED'
 
 
-@pytest.mark.parametrize('name', ['push', 'pull_request.opened', 'issues.opened'])
+@pytest.mark.parametrize('name', ['push', 'pull_request.opened', 'pull_request_review.submitted', 'issues.opened'])
 def test_activity_events_for_unregistered_repos_are_ignored(database, name):
     processor = EventProcessor(database)
     assert send(processor, name) == 'IGNORED'                       # repo 행 없음
@@ -198,6 +198,55 @@ def test_pull_request_merge_is_final_and_late_open_does_not_regress(database):
     prs = activities(database, 'PR')
     assert list(prs) == ['7']
     assert prs['7'][:4] == (20000002, 'example-teammate', '로그인 화면 추가', 'merged')
+
+
+def reviews(database):
+    with database() as conn:
+        return {r[0]: r[1:] for r in conn.execute(
+            """SELECT ref, actor_github_id, actor_login, title, state, occurred_at, url, parent_ref, merged_at
+               FROM activities WHERE kind = 'REVIEW' ORDER BY ref""").fetchall()}
+
+
+def test_pull_request_merged_at_is_kept_when_a_late_event_has_none(database):
+    processor = EventProcessor(database)
+    send(processor, 'installation.created')
+    send(processor, 'pull_request.closed')
+    send(processor, 'pull_request.opened')                          # 늦게 도착한 opened (merged_at 없음)
+    with database() as conn:
+        row = conn.execute("SELECT state, merged_at, parent_ref FROM activities WHERE kind = 'PR'").fetchone()
+    assert row == ('merged', datetime(2026, 11, 3, 3, 30, tzinfo=timezone.utc), None)
+
+
+def test_review_submitted_edited_dismissed_and_late_events(database):
+    processor = EventProcessor(database)
+    send(processor, 'installation.created')
+    assert send(processor, 'pull_request_review.submitted') == 'PROCESSED'
+    stored = reviews(database)
+    assert list(stored) == ['60000001']
+    assert stored['60000001'] == (20000001, 'example-student', None, 'approved',
+                                  datetime(2026, 11, 3, 2, 40, tzinfo=timezone.utc),
+                                  'https://github.com/example-student/team-project/pull/7#pullrequestreview-60000001',
+                                  '7', None)
+
+    edited = fixture('pull_request_review.submitted')
+    edited['action'], edited['review']['body'] = 'edited', '고친 본문'
+    assert send(processor, 'pull_request_review', payload=edited) == 'PROCESSED'
+    dismissed = fixture('pull_request_review.submitted')
+    dismissed['action'], dismissed['review']['state'] = 'dismissed', 'dismissed'
+    send(processor, 'pull_request_review', payload=dismissed)
+    send(processor, 'pull_request_review.submitted')                # 늦게 도착한 submitted
+    assert reviews(database)['60000001'][3] == 'dismissed'          # dismissed는 최종 상태
+    assert list(reviews(database)) == ['60000001']                  # 같은 리뷰는 한 행
+
+    pending = fixture('pull_request_review.submitted')
+    pending['review'].update(id=60000002, state='pending', submitted_at=None)
+    assert send(processor, 'pull_request_review', payload=pending) == 'IGNORED'
+    other = fixture('pull_request_review.submitted')
+    other['action'] = 'requested'
+    assert send(processor, 'pull_request_review', payload=other) == 'IGNORED'
+    with database() as conn:
+        dump = str(conn.execute('SELECT * FROM activities').fetchall())
+    assert '@' not in dump and '검증 로직' not in dump and '고친 본문' not in dump  # 리뷰 본문·이메일은 저장 안 함
 
 
 def test_issue_close_reopen_and_delete(database):
@@ -365,6 +414,36 @@ def test_backfill_imports_full_history_once_without_emails_or_bodies(database):
     calls = len(github.calls)
     assert backfill.run_once(database, github, days=0, budget_seconds=30) == 0
     assert len(github.calls) == calls
+
+
+def test_backfill_reviews_and_merged_at_match_the_webhook(database):
+    send(EventProcessor(database), 'installation.created')
+    repo = '/repos/example-student/team-project'
+    hook = fixture('pull_request_review.submitted')['review']
+    rest_review = {**hook, 'state': 'APPROVED'}                     # REST는 대문자, 같은 리뷰
+    routes = {
+        f'{repo}/pulls': lambda params: [{**fixture('pull_request.closed')['pull_request']}],
+        f'{repo}/pulls/7/reviews': lambda params: [
+            rest_review,
+            {'id': 60000003, 'user': {'login': 'example-teammate', 'id': 20000002}, 'state': 'PENDING',
+             'submitted_at': None, 'html_url': 'https://github.com/x', 'body': 'draft'},
+            {'id': 60000004, 'user': {'login': 'example-teammate', 'id': 20000002},
+             'state': 'CHANGES_REQUESTED', 'submitted_at': '2026-11-03T03:00:00Z',
+             'html_url': 'https://github.com/example-student/team-project/pull/7#pullrequestreview-60000004',
+             'body': 'please fix ' + EMAIL}],
+    }
+    assert backfill.run_once(database, FakeGitHub(routes), days=0, budget_seconds=30) == 2
+    from_rest = reviews(database)
+    assert sorted(from_rest) == ['60000001', '60000004']           # PENDING은 저장하지 않음
+    assert from_rest['60000004'][3:5] == ('changes_requested', datetime(2026, 11, 3, 3, 0, tzinfo=timezone.utc))
+    with database() as conn:
+        assert conn.execute("SELECT merged_at FROM activities WHERE kind = 'PR'").fetchone() == (
+            datetime(2026, 11, 3, 3, 30, tzinfo=timezone.utc),)
+        conn.execute("DELETE FROM activities WHERE kind = 'REVIEW' AND ref = '60000001'")
+    send(EventProcessor(database), 'pull_request_review.submitted')
+    assert reviews(database)['60000001'] == from_rest['60000001']   # webhook과 REST의 결과가 같다
+    with database() as conn:
+        assert EMAIL not in str(conn.execute('SELECT * FROM activities').fetchall())
 
 
 def test_backfill_window_stops_at_since(database):

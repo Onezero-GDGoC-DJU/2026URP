@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = sorted((ROOT / "fixtures" / "github").glob("*.json"))
 SCHEMA = json.loads((ROOT / "docs" / "contracts" / "sqs-message.schema.json").read_text(encoding="utf-8"))
 CONTRACT_EVENTS = set(SCHEMA["properties"]["event"]["enum"])
-ACTIVITY_EVENTS = {"push", "pull_request", "issues"}
+ACTIVITY_EVENTS = {"push", "pull_request", "pull_request_review", "issues"}
 FIXTURE_REPO_IDS = {30000001, 30000002, 30000003}
 
 

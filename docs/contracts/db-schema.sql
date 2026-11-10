@@ -86,14 +86,17 @@ ALTER TABLE repos ADD CONSTRAINT repos_project_id_fkey FOREIGN KEY (project_id) 
 CREATE TABLE activities (
     id              bigserial   PRIMARY KEY,
     repo_id         bigint      NOT NULL REFERENCES repos (repo_id),
-    kind            text        NOT NULL CHECK (kind IN ('COMMIT', 'PR', 'ISSUE')),
-    ref             text        NOT NULL,                          -- COMMIT: SHA, PR/ISSUE: 번호
-    actor_github_id bigint      NULL,
+    kind            text        NOT NULL CHECK (kind IN ('COMMIT', 'PR', 'ISSUE', 'REVIEW')),
+    ref             text        NOT NULL,                          -- COMMIT: SHA, PR/ISSUE: 번호, REVIEW: 리뷰 ID
+    actor_github_id bigint      NULL,                              -- REVIEW: review.user
     actor_login     text        NULL,
-    title           text        NULL,                              -- 커밋은 메시지 첫 줄만
-    state           text        NULL,                              -- PR: open/closed/merged, ISSUE: open/closed
-    occurred_at     timestamptz NOT NULL,
+    title           text        NULL,                              -- 커밋은 메시지 첫 줄만, REVIEW는 NULL
+    state           text        NULL,                              -- PR: open/closed/merged, ISSUE: open/closed,
+                                                                   -- REVIEW: approved/changes_requested/commented/dismissed
+    occurred_at     timestamptz NOT NULL,                          -- 커밋 시각, PR·이슈 생성 시각, 리뷰 제출 시각
     url             text        NULL,
+    merged_at       timestamptz NULL,                              -- PR 병합 시각 (PR이 아니면 NULL, 값이 없는 이벤트는 지우지 않음)
+    parent_ref      text        NULL,                              -- REVIEW: 리뷰가 속한 PR 번호 (그 밖은 NULL)
     UNIQUE (repo_id, kind, ref)                                    -- 같은 키는 최신 상태로 upsert
 );
 CREATE INDEX activities_repo_occurred_idx ON activities (repo_id, occurred_at);
