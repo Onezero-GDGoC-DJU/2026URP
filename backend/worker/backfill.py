@@ -129,8 +129,11 @@ def run_job(conn, github, job):
     return 'DONE'
 
 
-def fetch(github, installation_id, full_name, since, notes=None):
+def fetch(github, installation_id, full_name, since, notes=None, recent=False):
+    """저장소 하나의 커밋, PR, 리뷰, 이슈 행. recent=True(reconcile)면 since 이후에 바뀐 PR·이슈를 읽는다
+    (오래전에 만든 PR이 최근에 병합되거나 리뷰를 받은 것도 잡는다). backfill은 since 이후에 만든 것."""
     notes = {} if notes is None else notes
+    by = 'updated' if recent else 'created'
     token = github.installation_token(installation_id)
     repo = '/repos/' + quote(full_name, safe='/')
     info = github.get(repo, token)  # 저장소가 없으면 404 → 바로 FAILED
@@ -145,11 +148,11 @@ def fetch(github, installation_id, full_name, since, notes=None):
                 commit_since = max(since, forked) if since else forked
             except ValueError:
                 pass
-    pulls = _item_rows(github, token, repo, since, 'PR', notes)
+    pulls = _item_rows(github, token, repo, since, 'PR', notes, by)
     return (_commit_rows(github, token, repo, commit_since, notes)
             + pulls
             + _review_rows(github, token, repo, [row[1] for row in pulls], notes)
-            + _item_rows(github, token, repo, since, 'ISSUE', notes))
+            + _item_rows(github, token, repo, since, 'ISSUE', notes, by))
 
 
 def _pages(github, token, path, params, notes=None):
@@ -167,7 +170,7 @@ def _pages(github, token, path, params, notes=None):
 
 
 def _commit_rows(github, token, repo, since, notes=None):
-    params = {'since': since.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} if since else {}
+    params = {'since': _utc(since)} if since else {}
     seen, rows = set(), []
 
     def take(batch):
@@ -206,24 +209,32 @@ def _commit_rows(github, token, repo, since, notes=None):
     return rows
 
 
-def _created(item):
+def _utc(when):
+    return when.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _time(item, key):
     try:
-        return timestamp(item.get('created_at'))
+        return timestamp(item.get(key))
     except ValueError:
         return None
 
 
-def _item_rows(github, token, repo, since, kind, notes=None):
+def _item_rows(github, token, repo, since, kind, notes=None, by='created'):
+    """by: 'created'(만든 시각 역순, backfill) 또는 'updated'(바뀐 시각 역순, reconcile)."""
     path = f'{repo}/pulls' if kind == 'PR' else f'{repo}/issues'
+    params = {'state': 'all', 'sort': by, 'direction': 'desc'}
+    if by == 'updated' and kind == 'ISSUE' and since:
+        params['since'] = _utc(since)  # issues 목록은 바뀐 시각으로 거를 수 있다 (pulls는 없음)
     rows = []
     try:
-        for batch in _pages(github, token, path, {'state': 'all', 'sort': 'created', 'direction': 'desc'}, notes):
+        for batch in _pages(github, token, path, params, notes):
             for item in batch:
                 if not isinstance(item, dict):
                     continue
-                created = _created(item)
-                if since and created and created < since:
-                    return rows  # 만든 시각 역순이라 이 뒤는 모두 기간 밖
+                when = _time(item, f'{by}_at')
+                if since and when and when < since:
+                    return rows  # 시각 역순이라 이 뒤는 모두 기간 밖
                 if kind == 'ISSUE' and 'pull_request' in item:
                     continue  # issues 목록에는 PR도 섞여 나온다
                 try:

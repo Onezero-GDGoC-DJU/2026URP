@@ -681,14 +681,45 @@ paths:
         "200": { description: 상태, content: { application/json: { schema: { type: object } } } }
 
   /api/admin/reconcile:
+    get:
+      tags: [admin]
+      x-stage: P1
+      summary: 마지막 reconcile 실행 (SUPER_ADMIN, ADMIN). 실행한 적이 없으면 run이 null
+      security: [{ session: [] }]
+      responses:
+        "200":
+          description: 마지막 실행
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run]
+                properties:
+                  run: { oneOf: [{ $ref: "#/components/schemas/ReconcileRun" }, { type: "null" }] }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
     post:
       tags: [admin]
       x-stage: P1
-      summary: reconcile 요청 (ADMIN). API는 요청만 DB에 기록하고 실행은 워커가 한다 (0002)
+      summary: reconcile 요청 (SUPER_ADMIN, ADMIN). API는 요청만 DB(reconcile_runs)에 기록하고 실행은 워커가 한다 (0002)
+      description: |
+        LINKED 저장소의 최근 커밋·PR·이슈·리뷰를 GitHub API로 다시 읽어 빠진 활동을 채운다 (공통 명세 C-3, T10).
+        열린 실행(PENDING·RUNNING)은 한 번에 하나다. 이미 있으면 새로 만들지 않고 그 실행을 돌려준다.
+        worker는 RECONCILE_HOURS(기본 6시간)마다 스스로도 실행한다.
       security: [{ session: [] }]
       parameters: [{ $ref: "#/components/parameters/Csrf" }]
       responses:
-        "202": { description: 접수 }
+        "202":
+          description: 접수 (새 실행 또는 이미 열린 실행)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run]
+                properties:
+                  run: { $ref: "#/components/schemas/ReconcileRun" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/admin/audit:
     get:
@@ -1449,6 +1480,22 @@ components:
         business: { type: string, minLength: 1, maxLength: 100, description: "앞뒤 공백은 지운다" }
         name: { type: string, minLength: 1, maxLength: 100 }
         is_open: { type: boolean, default: true }
+    ReconcileRun:
+      description: reconcile 실행 한 번 (db-schema.sql reconcile_runs). 숫자는 끝나기 전에는 null
+      type: object
+      required: [id, trigger, status, requested_at, started_at, finished_at, since, repos, items, added, failed_repos]
+      properties:
+        id: { type: integer, format: int64 }
+        trigger: { type: string, enum: [SCHEDULE, MANUAL] }
+        status: { type: string, enum: [PENDING, RUNNING, DONE, FAILED] }
+        requested_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+        since: { type: [string, "null"], format: date-time, description: 다시 읽은 기간의 시작 }
+        repos: { type: [integer, "null"], description: 읽은 저장소 수 }
+        items: { type: [integer, "null"], description: 읽은 활동 수 }
+        added: { type: [integer, "null"], description: 빠져 있다가 새로 채운 활동 수 }
+        failed_repos: { type: [integer, "null"], description: 읽지 못한 저장소 수 (다음 실행이 다시 읽는다) }
     AdminRepoStats:
       description: |
         관리자 저장소 통계 한 행 (GET /api/admin/repos 항목, GET /api/admin/repos/{repo_id} 본문).

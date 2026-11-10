@@ -6,7 +6,7 @@ import boto3
 import psycopg
 from botocore.config import Config
 
-from . import backfill
+from . import backfill, reconcile
 from .config import Settings
 from .db import connect, migrate
 from .events import EventProcessor
@@ -24,14 +24,21 @@ def shutdown(signum, frame):
     raise ShutdownRequested()
 
 
-def backfill_loop(settings, github, stop):
-    """과거 기록 가져오기는 별도 스레드에서 (큰 저장소를 읽는 동안에도 webhook 처리는 계속된다)."""
+def github_loop(settings, github, stop):
+    """GitHub API를 읽는 일(과거 기록 가져오기, reconcile)은 별도 스레드에서 (큰 저장소를 읽는 동안에도
+    webhook 처리는 계속된다)."""
+    factory = lambda: connect(settings)  # noqa: E731
     while not stop.is_set():
+        done = 0
+        if settings.backfill_enabled:
+            try:
+                done += backfill.run_once(factory, github, settings.backfill_days, budget_seconds=60)
+            except Exception as error:
+                emit('backfill_error', error_type=type(error).__name__)
         try:
-            done = backfill.run_once(lambda: connect(settings), github, settings.backfill_days, budget_seconds=60)
+            done += reconcile.run_once(factory, github, settings.reconcile_hours, settings.reconcile_days)
         except Exception as error:
-            emit('backfill_error', error_type=type(error).__name__)
-            done = 0
+            emit('reconcile_error', error_type=type(error).__name__)
         stop.wait(5 if done else 20)
 
 
@@ -58,9 +65,11 @@ def main():
                         EventProcessor(lambda: connect(settings), github))
         backfill_on = github is not None and settings.backfill_enabled
         emit('worker_started', version=os.environ.get('APP_VERSION', 'unknown'),
-             backfill=(settings.backfill_days or 'all') if backfill_on else 'disabled')
-        if backfill_on:
-            threading.Thread(target=backfill_loop, args=(settings, github, stop), daemon=True).start()
+             backfill=(settings.backfill_days or 'all') if backfill_on else 'disabled',
+             reconcile=(f'every {settings.reconcile_hours}h, {settings.reconcile_days}d' if settings.reconcile_hours
+                        else 'manual') if github is not None else 'disabled')
+        if github is not None:
+            threading.Thread(target=github_loop, args=(settings, github, stop), daemon=True).start()
         while True:
             try:
                 worker.poll()

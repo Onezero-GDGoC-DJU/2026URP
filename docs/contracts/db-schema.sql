@@ -224,3 +224,30 @@ CREATE INDEX login_attempts_ip_at_idx ON login_attempts (ip, at);
 --     (로그인할 수 없고 어느 목록에도 안 보임).
 --     지운 ID는 audit_logs(OPERATOR_DELETED, target 'operator:<id> username:<ID>')에 남는다.
 ALTER TABLE operator_credentials ADD COLUMN expires_at timestamptz NULL;
+
+-- reconcile 실행 기록 (11/10, 공통 명세 C-3·D-4, T10)
+--   - worker가 RECONCILE_HOURS(기본 6시간)마다 SCHEDULE 행을 만들고, 관리자가 POST /api/admin/reconcile로 MANUAL 행을 만든다.
+--     열린 실행(PENDING·RUNNING)은 한 번에 하나뿐이다 (reconcile_runs_one_open_idx). api는 행만 만들고 실행은 worker가 한다.
+--   - worker는 LINKED 저장소의 최근 커밋·PR·이슈·리뷰를 GitHub API로 읽어 activities에 바로 upsert한다.
+--     큐, S3 원본, processed_deliveries는 쓰지 않는다.
+--   - since: 읽은 기간의 시작. 최근 RECONCILE_DAYS일(기본 7). 마지막 DONE이 그보다 오래됐으면 그때부터(1시간 겹침), 최대 30일.
+--   - lease_until: RUNNING 중인 worker가 저장소마다 늘린다. 지나면(worker가 멈춤) 다시 잡는다.
+--   - items: 읽은 행 수, added: 새로 생긴 활동 수 (빠졌다가 복구된 것), failed_repos: 읽지 못한 저장소 수.
+CREATE TABLE reconcile_runs (
+    id           bigserial   PRIMARY KEY,
+    trigger      text        NOT NULL CHECK (trigger IN ('SCHEDULE', 'MANUAL')),
+    requested_by bigint      NULL REFERENCES users (id) ON DELETE SET NULL,
+    requested_at timestamptz NOT NULL DEFAULT now(),
+    status       text        NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'RUNNING', 'DONE', 'FAILED')),
+    since        timestamptz NULL,
+    started_at   timestamptz NULL,
+    lease_until  timestamptz NULL,
+    finished_at  timestamptz NULL,
+    repos        integer     NULL,
+    items        integer     NULL,
+    added        integer     NULL,
+    failed_repos integer     NULL,
+    last_error   text        NULL
+);
+CREATE UNIQUE INDEX reconcile_runs_one_open_idx ON reconcile_runs ((true)) WHERE status IN ('PENDING', 'RUNNING');
+CREATE INDEX reconcile_runs_requested_at_idx ON reconcile_runs (requested_at);
