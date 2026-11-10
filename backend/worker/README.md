@@ -98,7 +98,16 @@ python -m pytest -v backend/worker/tests
   - 별도 스레드에서 돈다 (큰 저장소를 읽는 동안에도 webhook 처리는 계속). 긴급 정지: `BACKFILL=off`
     (deploy.tf app_env에 넣고 배포). V3 적용 뒤 worker 이미지를 V3 이전으로 되돌리면 마이그레이션 확인에서 멈춘다
   - 로그: `backfill_finished`(truncated, fork 포함), `backfill_failed`, `backfill_skipped`, `backfill_error`
-- P1: reconcile (T10), 공개 스냅샷 `WEB_BUCKET`의 `data/public/{summary,weekly,teams}.json` (업로드 전에 스키마 검증, T8)
+- P1 reconcile (11/10, `reconcile.py`, `V10__reconcile_runs.sql`, 공통 명세 C-3·D-4, T10): 빠진 webhook을 GitHub API로 메운다
+  - `RECONCILE_HOURS`(기본 6)마다 정기 실행, 관리자 화면 '저장소 통계'의 'GitHub과 다시 맞추기'(`POST /api/admin/reconcile`)로 바로 실행.
+    실행 기록은 `reconcile_runs`, 열린 실행은 한 번에 하나. App 키가 없으면 꺼진다
+  - LINKED 저장소(설치 ACTIVE)의 최근 `RECONCILE_DAYS`일(기본 7, 마지막 실행이 더 오래됐으면 그때부터, 최대 30일)에 바뀐
+    PR·이슈(`sort=updated`), 그 PR들의 리뷰, 그 기간 커밋을 읽어 `activities.upsert`로 저장. 큐·S3 원본·processed_deliveries는 쓰지 않는다
+  - backfill과 같은 읽기 코드(`backfill.fetch(recent=True)`)와 같은 저장 규칙이라 중복이 없고, 늦게 온 webhook과 결과가 같다.
+    closed를 open으로 되돌리지 않고(빠진 reopened는 다음 webhook이 고침), 목록에서 사라진 이슈는 지우지 않는다
+  - 저장소 하나가 실패해도 나머지는 계속 (`failed_repos`). 실행 중 멈추면 15분 뒤 다시 잡는다. backfill과 같은 스레드에서 차례로 돈다
+  - 로그: `reconcile_finished`(repos, items, added, failed_repos), `reconcile_recovered`(저장소별 복구 수), `reconcile_repo_failed`, `reconcile_failed`
+- P1: 공개 스냅샷 `WEB_BUCKET`의 `data/public/{summary,weekly,teams}.json` (업로드 전에 스키마 검증, T8)
 - P1: 관리자 파이프라인 화면용 큐/DLQ 수치를 DB에 기록 (api는 AWS에 접근 못 함, [결정 0002](../../docs/decisions/0002-container-credentials.md))
 
 ## AWS 권한 (EC2 역할, 명세 9장)

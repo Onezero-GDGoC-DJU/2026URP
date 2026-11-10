@@ -1846,6 +1846,13 @@ th[aria-sort='descending'] .sort-down {
   color: #5f7390;
 }
 
+.reconcile-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
 @media (max-width: 700px) {
   .list-search {
     max-width: none;

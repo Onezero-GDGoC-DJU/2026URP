@@ -616,3 +616,26 @@ def test_admin_stats_count_reviews_and_show_their_pull_request(client, db):
     assert detail["recent"][1]["merged_at"] is not None and detail["weekly"][-1]["reviews"] == 1
     assert client.get("/api/admin/overview").json()["totals"]["reviews"] == 1
 
+
+
+def test_admin_requests_reconcile_once_and_sees_the_last_run(client, db):
+    admin = github_user(db, 30301, "sync-admin", "ADMIN", "사업단", None, "SW중심대학사업단")
+    prof = github_user(db, 30302, "sync-prof", "PROFESSOR", "교수", None, "컴퓨터공학과")
+    headers = github_login(client, prof)
+    assert client.post("/api/admin/reconcile", headers=headers).status_code == 403
+    headers = github_login(client, admin)
+    assert client.get("/api/admin/reconcile").json() == {"run": None}
+    assert client.post("/api/admin/reconcile").status_code == 403          # CSRF 없음
+    first = client.post("/api/admin/reconcile", headers=headers)
+    assert first.status_code == 202 and first.json()["run"]["status"] == "PENDING"
+    again = client.post("/api/admin/reconcile", headers=headers).json()["run"]
+    assert again["id"] == first.json()["run"]["id"]                       # 열린 실행은 하나
+    with db() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM reconcile_runs").fetchone()["n"] == 1
+        conn.execute("""UPDATE reconcile_runs SET status = 'DONE', started_at = now(), finished_at = now(),
+                        repos = 2, items = 6, added = 3, failed_repos = 0""")
+    run = client.get("/api/admin/reconcile").json()["run"]
+    assert (run["trigger"], run["status"], run["added"], run["failed_repos"]) == ("MANUAL", "DONE", 3, 0)
+    assert [a for a in audit_rows(db) if a[1] == "RECONCILE_REQUESTED"] == [
+        (admin, "RECONCILE_REQUESTED", f"reconcile:{run['id']}")]
+    assert client.post("/api/admin/reconcile", headers=headers).json()["run"]["id"] != run["id"]

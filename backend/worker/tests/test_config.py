@@ -49,3 +49,18 @@ def test_backfill_can_be_switched_off(monkeypatch, value, enabled):
     else:
         monkeypatch.setenv('BACKFILL', value)
     assert Settings.from_env().backfill_enabled is enabled
+
+
+@pytest.mark.parametrize('hours, days, expected', [(None, None, (6, 7)), ('0', '1', (0, 1)), ('24', '30', (24, 30)),
+                                                  ('abc', '0', (6, 7)), ('999', '31', (6, 7))])
+def test_reconcile_interval_and_window(monkeypatch, hours, days, expected):
+    for name in ('DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_SSLMODE',
+                 'QUEUE_URL', 'RAW_BUCKET', 'AWS_REGION'):
+        monkeypatch.setenv(name, 'x')
+    for name, value in (('RECONCILE_HOURS', hours), ('RECONCILE_DAYS', days)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    settings = Settings.from_env()
+    assert (settings.reconcile_hours, settings.reconcile_days) == expected

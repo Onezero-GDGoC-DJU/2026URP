@@ -55,7 +55,7 @@ def send(processor, name, delivery=None, payload=None, event=None):
 def test_migrations_can_restart_and_match_contract(database):
     with database() as conn:
         migrate(conn)
-        assert conn.execute('SELECT count(*) FROM worker_schema_migrations').fetchone() == (9,)
+        assert conn.execute('SELECT count(*) FROM worker_schema_migrations').fetchone() == (10,)
         actual = conn.execute('''SELECT table_name, column_name, data_type, is_nullable
             FROM information_schema.columns WHERE table_schema = current_schema()
             AND table_name <> 'worker_schema_migrations'
@@ -588,3 +588,167 @@ def test_backfill_marks_truncated_lists_and_retries_failed_jobs_a_day_later(data
         conn.execute("UPDATE backfill_jobs SET finished_at = now() - interval '2 days' WHERE repo_id = 30000002")
         backfill.sweep(conn, 0)
     assert jobs(database)[30000002] == ('PENDING', None, None, 0)
+
+
+# ---------------------------------------------------------------- reconcile (D-4, T10)
+
+from backend.worker import reconcile  # noqa: E402
+
+REPO = '/repos/example-student/team-project'
+
+
+def ago(**delta):
+    return (datetime.now(timezone.utc) - timedelta(**delta)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def runs(database):
+    with database() as conn:
+        return conn.execute('''SELECT id, trigger, status, repos, items, added, failed_repos, last_error
+                               FROM reconcile_runs ORDER BY id''').fetchall()
+
+
+def request_run(database):
+    with database() as conn:
+        return conn.execute("INSERT INTO reconcile_runs (trigger) VALUES ('MANUAL') ON CONFLICT DO NOTHING "
+                            "RETURNING id").fetchone()
+
+
+def counts(database):
+    with database() as conn:
+        return dict(conn.execute('''SELECT kind || ':' || ref, count(*) FROM activities
+                                    WHERE repo_id = 30000001 GROUP BY 1''').fetchall())
+
+
+def github_now():
+    """GitHub의 현재 상태: 중지 중에 생긴 커밋 하나, 병합된 PR #7, 그 리뷰, 새 이슈 #12."""
+    push = fixture('push')
+    rest_commits = [gh_commit(c['id'], c['message'], c['timestamp']) for c in push['commits']]
+    rest_commits.append(gh_commit('d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3', 'fix while worker was down', ago(hours=3),
+                                  'example-student', 20000001))
+    pull = {**fixture('pull_request.closed')['pull_request'], 'updated_at': ago(hours=2)}
+    issue = {**fixture('issues.opened')['issue'], 'updated_at': ago(hours=1)}
+    review = {**fixture('pull_request_review.submitted')['review'], 'state': 'APPROVED'}
+    return {
+        f'{REPO}/commits': lambda params: rest_commits,
+        f'{REPO}/pulls': lambda params: [pull],
+        f'{REPO}/pulls/7/reviews': lambda params: [review],
+        f'{REPO}/issues': lambda params: [issue, {**pull, 'pull_request': {'url': 'x'}}],
+    }
+
+
+def test_t10_reconcile_recovers_events_missed_while_the_worker_was_down(database):
+    """T10: 워커 중지 중 수신 + reconcile 실행 → 누락분 복구, 중복 0건."""
+    processor = EventProcessor(database)
+    send(processor, 'installation.created')
+    send(processor, 'push')
+    send(processor, 'pull_request.opened')
+    before = counts(database)
+    assert len(before) == 3
+    # 이때 pull_request.closed, pull_request_review.submitted, issues.opened, 새 push가 들어왔지만 처리되지 않았다
+
+    github = FakeGitHub(github_now())
+    assert reconcile.run_once(database, github, hours=6, days=7) == 1
+    after = counts(database)
+    assert set(after) - set(before) == {'COMMIT:d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3', 'REVIEW:60000001', 'ISSUE:12'}
+    assert set(after.values()) == {1}
+    with database() as conn:
+        assert conn.execute("SELECT state, merged_at IS NOT NULL FROM activities WHERE kind = 'PR'").fetchone() == (
+            'merged', True)
+        assert conn.execute("SELECT state, parent_ref FROM activities WHERE kind = 'REVIEW'").fetchone() == (
+            'approved', '7')
+        assert EMAIL not in str(conn.execute('SELECT * FROM activities').fetchall())
+        assert conn.execute('SELECT count(*) FROM processed_deliveries').fetchone() == (3,)  # webhook 것만
+    assert runs(database)[0][1:] == ('SCHEDULE', 'DONE', 2, 6, 3, 0, None)
+
+    # 다시 돌려도, 빠졌던 webhook이 늦게 와도 중복이 없고 병합 상태가 그대로다
+    request_run(database)
+    assert reconcile.run_once(database, github, hours=6, days=7) == 1
+    assert runs(database)[1][1:] == ('MANUAL', 'DONE', 2, 6, 0, 0, None)
+    for name in ('pull_request.closed', 'pull_request_review.submitted', 'issues.opened', 'pull_request.opened'):
+        assert send(processor, name) == 'PROCESSED'
+    assert counts(database) == after
+    with database() as conn:
+        assert conn.execute("SELECT state FROM activities WHERE kind = 'PR'").fetchone() == ('merged',)
+
+
+def test_reconcile_runs_on_schedule_and_one_at_a_time(database):
+    send(EventProcessor(database), 'installation.created')
+    github = FakeGitHub({})
+    assert reconcile.run_once(database, github, hours=6, days=7) == 1
+    calls = len(github.calls)
+    assert reconcile.run_once(database, github, hours=6, days=7) == 0  # 6시간이 안 지났다
+    assert len(github.calls) == calls
+    assert reconcile.run_once(database, github, hours=0, days=7) == 0  # 정기 실행 끔
+    with database() as conn:
+        conn.execute("UPDATE reconcile_runs SET requested_at = now() - interval '7 hours'")
+    assert reconcile.run_once(database, github, hours=6, days=7) == 1
+    # 열린 실행은 하나뿐 (관리자가 여러 번 눌러도)
+    assert request_run(database) is not None
+    assert request_run(database) is None
+    # 정기 실행을 꺼도 관리자 요청은 한다
+    assert reconcile.run_once(database, github, hours=0, days=7) == 1
+    assert [row[1:3] for row in runs(database)] == [('SCHEDULE', 'DONE'), ('SCHEDULE', 'DONE'), ('MANUAL', 'DONE')]
+
+
+def test_reconcile_reads_what_changed_since_the_window(database):
+    send(EventProcessor(database), 'installation.created')
+    merged_today = {**gh_item(3, '2025-01-01T00:00:00Z', 'closed', merged_at=ago(hours=5)), 'updated_at': ago(hours=5)}
+    stale = {**gh_item(2, '2025-01-01T00:00:00Z'), 'updated_at': ago(days=20)}
+    never = {**gh_item(1, '2024-01-01T00:00:00Z'), 'updated_at': ago(days=40)}
+    github = FakeGitHub({f'{REPO}/pulls': lambda params: [merged_today, stale, never]})
+    assert reconcile.run_once(database, github, hours=6, days=7) == 1
+    assert counts(database) == {'PR:3': 1}            # 오래전에 만든 PR도 최근에 병합됐으면 잡는다
+    pulls = [c for c in github.calls if c.startswith(f'{REPO}/pulls?')]
+    assert pulls and all('sort=updated' in c for c in pulls)
+    issues = [c for c in github.calls if c.startswith(f'{REPO}/issues?')]
+    assert issues and all('since=' in c and 'sort=updated' in c for c in issues)
+
+    # 마지막 실행이 오래전이면 그때부터 (1시간 겹침), 최대 30일
+    with database() as conn:
+        conn.execute("UPDATE reconcile_runs SET started_at = now() - interval '25 days', "
+                     "requested_at = now() - interval '25 days'")
+    assert reconcile.run_once(database, github, hours=6, days=7) == 1
+    assert set(counts(database)) == {'PR:3', 'PR:2'}
+    with database() as conn:
+        gap = conn.execute('SELECT now() - since FROM reconcile_runs ORDER BY id DESC LIMIT 1').fetchone()[0]
+        assert timedelta(days=25, minutes=59) < gap < timedelta(days=25, hours=1, minutes=1)
+        conn.execute("UPDATE reconcile_runs SET started_at = now() - interval '90 days', "
+                     "requested_at = now() - interval '90 days'")
+    assert reconcile.run_once(database, github, hours=6, days=7) == 1
+    with database() as conn:
+        gap = conn.execute('SELECT now() - since FROM reconcile_runs ORDER BY id DESC LIMIT 1').fetchone()[0]
+        assert timedelta(days=29, hours=23) < gap <= timedelta(days=30, minutes=1)
+    assert 'PR:1' not in counts(database)
+
+
+def test_reconcile_keeps_going_when_a_repo_fails_and_skips_unlinked_repos(database):
+    processor = EventProcessor(database)
+    send(processor, 'installation.created')
+    routes = github_now()
+    routes['/repos/example-student/team-project-private/commits'] = lambda params: GitHubError(status=502)
+    assert reconcile.run_once(database, FakeGitHub(routes), hours=6, days=7) == 1
+    assert runs(database)[0][2:] == ('DONE', 2, 6, 6, 1, 'http_502')
+
+    with database() as conn:
+        conn.execute("UPDATE repos SET status = 'UNLINKED' WHERE repo_id = 30000001")
+        conn.execute('DELETE FROM activities')
+    request_run(database)
+    github = FakeGitHub(github_now())
+    assert reconcile.run_once(database, github, hours=6, days=7) == 1
+    assert runs(database)[1][2:5] == ('DONE', 1, 0)
+    assert counts(database) == {} and not any(c.startswith(REPO + '/') for c in github.calls)
+
+
+def test_reconcile_needs_the_app_key_and_resumes_after_a_crash(database):
+    send(EventProcessor(database), 'installation.created')
+    request_run(database)
+    assert reconcile.run_once(database, None, hours=6, days=7) == 0
+    assert runs(database)[0][2] == 'PENDING'
+    # worker가 실행 중에 멈춤: lease가 지나기 전에는 다시 잡지 않고, 지나면 다시 한다
+    with database() as conn:
+        conn.execute("UPDATE reconcile_runs SET status = 'RUNNING', lease_until = now() + interval '5 minutes'")
+    assert reconcile.run_once(database, FakeGitHub({}), hours=0, days=7) == 0
+    with database() as conn:
+        conn.execute("UPDATE reconcile_runs SET lease_until = now() - interval '1 minute'")
+    assert reconcile.run_once(database, FakeGitHub({}), hours=0, days=7) == 1
+    assert runs(database)[0][2] == 'DONE'

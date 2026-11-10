@@ -324,8 +324,19 @@ const AUDIT_ACTIONS = {
   PROGRAM_CREATE: '프로그램 추가',
   PROGRAM_UPDATE: '프로그램 수정',
   REPO_PROGRAM_SET: '저장소 프로그램 지정',
+  RECONCILE_REQUESTED: 'GitHub과 다시 맞추기',
 }
 const AUDIT_FIELDS = { name: '이름', department: '학과', student_id: '학번' }
+
+// 마지막 reconcile 실행 한 줄 (GET /api/admin/reconcile)
+function reconcileSummary(run) {
+  if (!run) return ''
+  if (run.status === 'PENDING' || run.status === 'RUNNING') return '확인 중'
+  if (run.status === 'FAILED') return `마지막 확인 실패 · ${formatDate(run.finished_at)}`
+  const parts = [`마지막 확인 ${formatDate(run.finished_at)}`, `새로 채운 활동 ${run.added ?? 0}건`]
+  if (run.failed_repos) parts.push(`읽지 못한 저장소 ${run.failed_repos}개`)
+  return parts.join(' · ')
+}
 
 function labelOf(labels, value) {
   return labels[value] || value || '-'
@@ -756,6 +767,7 @@ export default function App() {
   const [adminTeams, setAdminTeams] = useState([])
   const [adminBanners, setAdminBanners] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
+  const [reconcileRun, setReconcileRun] = useState(null)
 
   const [filters, setFilters] = useState({
     program_id: '',
@@ -983,6 +995,7 @@ export default function App() {
             ['/api/admin/teams', setAdminTeams],
             ['/api/admin/banners', setAdminBanners],
             ['/api/admin/audit', setAuditLogs],
+            ['/api/admin/reconcile', setReconcileRun],
           ]
         : []),
       ...(currentRole === 'SUPER_ADMIN'
@@ -997,6 +1010,8 @@ export default function App() {
 
           if (url.endsWith('/overview')) {
             setter(result)
+          } else if (url.endsWith('/reconcile')) {
+            setter(result?.run || null)
           } else {
             setter(getItems(result))
           }
@@ -1006,7 +1021,11 @@ export default function App() {
           }
 
           setter(
-            url.endsWith('/overview') ? {} : []
+            url.endsWith('/overview')
+              ? {}
+              : url.endsWith('/reconcile')
+                ? null
+                : []
           )
         }
       })
@@ -2350,12 +2369,39 @@ export default function App() {
           저장소 통계
         </h1>
 
-        <button
-          className="secondary-button"
-          onClick={() => setAdminRepoReload((count) => count + 1)}
-        >
-          새로고침
-        </button>
+        <div className="reconcile-row">
+          <button
+            className="secondary-button"
+            onClick={() => setAdminRepoReload((count) => count + 1)}
+          >
+            새로고침
+          </button>
+
+          {MANAGER_ROLES.includes(role) && (
+            <>
+              <button
+                className="secondary-button"
+                disabled={
+                  busy ||
+                  ['PENDING', 'RUNNING'].includes(reconcileRun?.status)
+                }
+                onClick={() =>
+                  mutate(
+                    'POST',
+                    '/api/admin/reconcile',
+                    undefined,
+                    'GitHub에서 최근 활동을 다시 확인합니다. 몇 분 뒤 새로고침해 주세요.'
+                  )
+                }
+              >
+                GitHub과 다시 맞추기
+              </button>
+              <span className="muted">
+                {reconcileSummary(reconcileRun)}
+              </span>
+            </>
+          )}
+        </div>
 
         <div className="metric-grid">
           <Metric

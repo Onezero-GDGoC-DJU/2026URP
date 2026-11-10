@@ -824,6 +824,37 @@ def admin_audit(request: Request):
     return {"items": [isoformat_row(row) for row in rows]}
 
 
+# reconcile (D-4, T10): api는 요청 행만 만들고 실행은 worker가 한다 (api는 GitHub App 키가 없음, 결정 0002)
+RECONCILE_SQL = """SELECT id, trigger, status, requested_at, started_at, finished_at, since,
+                          repos, items, added, failed_repos
+                   FROM reconcile_runs"""
+
+
+@app.get("/api/admin/reconcile")
+def reconcile_status(request: Request):
+    """마지막 reconcile 실행 (최고관리자·관리자)."""
+    _, denied = require_role(request, MANAGER_ROLES, need_csrf=False)
+    if denied:
+        return denied
+    row = query(RECONCILE_SQL + " ORDER BY id DESC LIMIT 1", one=True)
+    return {"run": isoformat_row(row) if row else None}
+
+
+@app.post("/api/admin/reconcile", status_code=202)
+def request_reconcile(request: Request):
+    """GitHub과 다시 맞추기 요청. 이미 기다리거나 도는 실행이 있으면 그것을 돌려준다 (실행은 한 번에 하나)."""
+    user, denied = require_role(request, MANAGER_ROLES)
+    if denied:
+        return denied
+    row = query("""INSERT INTO reconcile_runs (trigger, requested_by) VALUES ('MANUAL', %s)
+                   ON CONFLICT DO NOTHING RETURNING id""", (user["id"],), one=True)
+    if row:
+        audit(user, "RECONCILE_REQUESTED", f"reconcile:{row['id']}")
+    run = query(RECONCILE_SQL + " WHERE status IN ('PENDING', 'RUNNING') ORDER BY id DESC LIMIT 1", one=True) \
+        or query(RECONCILE_SQL + " ORDER BY id DESC LIMIT 1", one=True)
+    return JSONResponse({"run": isoformat_row(run)}, status_code=202)
+
+
 @app.get("/api/admin/repos/{repo_id}")
 def admin_repo(request: Request, repo_id: int = Path(ge=1, le=MAX_ID)):
     denied = require_stats_reader(request)
