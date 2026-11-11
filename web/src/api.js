@@ -32,15 +32,6 @@ export function safeLink(value) {
   return ''
 }
 
-export function safeBanner(value) {
-  if (typeof value !== 'string') return ''
-
-  const pattern =
-    /^\/banners\/[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp|svg)$/i
-
-  return pattern.test(value) ? value : ''
-}
-
 export async function api(
   path,
   { method = 'GET', body, csrf = '', anonymous = false } = {}

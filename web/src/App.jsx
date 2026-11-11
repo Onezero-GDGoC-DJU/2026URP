@@ -6,20 +6,14 @@ import {
   INSTALL_URL,
   api,
   safeLink,
-  safeBanner,
 } from './api'
 import './App.css'
 
 // 설치 가이드는 App 소개 페이지(Install 버튼)부터 안내한다
 const APP_PAGE_URL = INSTALL_URL.replace(/\/installations\/new$/, '')
 
-const DEFAULT_BANNER = {
-  id: 'install-guide',
-  title: 'GitHub App 설치 가이드',
-  body: '프로젝트 저장소를 연결하고 활동을 확인하세요.',
-  image: '',
-  link_url: '/guide/install',
-}
+// '다른 팀 현황'(공개 스냅샷, 명세 7-3)은 1차 배포에서 숨긴다. 공개 JSON이 생기면 true로 바꾼다
+const PUBLIC_TEAMS_ENABLED = false
 
 const GUIDE_STEPS = [
   {
@@ -59,6 +53,13 @@ const GUIDE_STEPS = [
       'Install을 누르면 이 사이트의 설치 완료 화면으로 돌아옵니다. 설치 전의 커밋·PR·이슈·리뷰도 함께 가져오고, 이후 활동은 자동으로 수집되므로 따로 할 일은 없습니다. 프로젝트가 끝날 때까지 App을 지우지 마세요. 나중에 팀 저장소를 새로 만들었다면 GitHub Settings → Applications(조직은 조직 Settings → GitHub Apps)에서 student-github-dashboard의 Configure를 눌러 추가합니다.',
     image: '/guide/install-6-done.png',
   },
+]
+
+// 홈의 설치 요약 (자세한 내용은 GUIDE_STEPS)
+const HOME_STEPS = [
+  ['Install 누르기', '"GitHub App 설치하기"를 누르면 GitHub 페이지가 열립니다. 초록색 Install을 누릅니다.'],
+  ['팀 저장소만 고르기', '팀 저장소가 있는 계정을 고르고, Only select repositories에서 팀 저장소를 선택합니다.'],
+  ['Install 누르면 끝', '설치 전 기록까지 자동으로 모입니다. 프로젝트가 끝날 때까지 App을 지우지 마세요.'],
 ]
 
 const MENUS = {
@@ -662,7 +663,6 @@ export default function App() {
   )
   const [busy, setBusy] = useState(false)
 
-  const banners = [DEFAULT_BANNER]
   const [publicTeams, setPublicTeams] = useState([])
 
   const [programs, setPrograms] = useState([])
@@ -744,22 +744,6 @@ export default function App() {
     setPath(nextPath)
     setError('')
     window.scrollTo(0, 0)
-  }
-
-  function followLink(url) {
-    const link = safeLink(url)
-
-    if (!link) return
-
-    if (link.startsWith('/')) {
-      navigate(link)
-    } else {
-      window.open(
-        link,
-        '_blank',
-        'noopener,noreferrer'
-      )
-    }
   }
 
   function githubLogin(next = '/') {
@@ -1087,6 +1071,8 @@ export default function App() {
 
   // 승인된 팀의 공개 주간 통계
   useEffect(() => {
+    if (!PUBLIC_TEAMS_ENABLED) return
+
     fetch('/data/public/teams.json', {
       credentials: 'same-origin',
     })
@@ -1269,87 +1255,91 @@ export default function App() {
   }
 
   function renderHome() {
+    const myHome = STATS_ROLES.includes(role) ? '/admin' : '/my/repos'
+
     return (
       <>
-        <div className="banner-full">
-          {banners.map((banner, index) => {
-            const image = safeBanner(banner.image)
-
-            return (
+        <section className="home-hero">
+          <span>SW중심대학 · 팀 프로젝트</span>
+          <h1>팀 저장소에 GitHub App을 설치하세요</h1>
+          <p>
+            설치만 하면 커밋·PR·이슈·리뷰 활동이 자동으로 모입니다.
+            <br />
+            이 사이트에 가입할 필요는 없습니다.
+          </p>
+          <div className="home-actions">
+            <a
+              href={APP_PAGE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="home-primary"
+            >
+              GitHub App 설치하기 ↗
+            </a>
+            <button
+              type="button"
+              className="home-secondary"
+              onClick={() => navigate('/guide/install')}
+            >
+              설치 가이드 보기
+            </button>
+            {role !== 'PUBLIC' && !isPreview && (
               <button
                 type="button"
-                className="hero-banner"
-                key={banner.id || index}
-                style={
-                  image
-                    ? {
-                        backgroundImage:
-                          `linear-gradient(90deg,` +
-                          `rgba(15,41,83,.85),` +
-                          `rgba(15,41,83,.25)),` +
-                          `url("${image}")`,
-                      }
-                    : undefined
-                }
-                onClick={() =>
-                  followLink(
-                    safeLink(banner.link_url) ||
-                      '/guide/install'
-                  )
-                }
+                className="home-secondary"
+                onClick={() => navigate(myHome)}
               >
-                <span>SW중심대학 · PROGRAM</span>
-                <h1>{banner.title}</h1>
-                <p>{banner.body}</p>
-                <strong>자세히 보기 →</strong>
+                {STATS_ROLES.includes(role) ? '관리자 화면' : '내 저장소'}
               </button>
-            )
-          })}
-        </div>
+            )}
+          </div>
+        </section>
 
-        <div className="shortcut-grid">
-          <button onClick={() => navigate('/guide/install')}>
-            <span>01</span>
-            <strong>GitHub App 설치 가이드</strong>
-            <small>단계별 설치 방법 확인</small>
-          </button>
+        <section className="home-section">
+          <h2>설치는 3단계면 끝납니다</h2>
+          <ol className="home-steps">
+            {HOME_STEPS.map(([title, body], index) => (
+              <li key={title}>
+                <span>{String(index + 1).padStart(2, '0')}</span>
+                <strong>{title}</strong>
+                <p>{body}</p>
+              </li>
+            ))}
+          </ol>
+          <p className="home-note">
+            조직 저장소에서 Install 대신 Request가 보이면 조직 Owner가 승인해야 합니다.{' '}
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => navigate('/guide/install')}
+            >
+              자세한 방법 보기
+            </button>
+          </p>
+        </section>
 
-          <button onClick={() => navigate('/teams/public')}>
-            <span>02</span>
-            <strong>다른 팀 현황</strong>
-            <small>팀별 활동 비교</small>
-          </button>
-
-          <button
-            onClick={() =>
-              role === 'PUBLIC'
-                ? window.open(
-                    APP_PAGE_URL,
-                    '_blank',
-                    'noopener,noreferrer'
-                  )
-                : navigate(
-                    STATS_ROLES.includes(role)
-                      ? '/admin'
-                      : '/my/repos'
-                  )
-            }
-          >
-            <span>03</span>
-            <strong>
-              {role === 'PUBLIC'
-                ? 'GitHub App 설치'
-                : '내 대시보드'}
-            </strong>
-            <small>
-              {role === 'PUBLIC'
-                ? '팀 저장소에 설치하기 ↗'
-                : '플랫폼 이용하기'}
-            </small>
-          </button>
-        </div>
-
-        {renderPublicTeams()}
+        <section className="home-section home-facts">
+          <div>
+            <h2>모으는 정보</h2>
+            <ul>
+              <li>커밋 메시지 첫 줄과 시각</li>
+              <li>PR·이슈의 제목, 상태, 시각</li>
+              <li>PR 리뷰의 상태와 시각</li>
+              <li>작성자의 GitHub 로그인 ID</li>
+            </ul>
+          </div>
+          <div>
+            <h2>모으지 않는 정보</h2>
+            <ul>
+              <li>코드와 변경 내역(diff)</li>
+              <li>PR·이슈·리뷰 본문</li>
+              <li>작성자 이메일 (GitHub 원본 이벤트에만 있고 90일 뒤 삭제)</li>
+            </ul>
+          </div>
+          <p>
+            App 권한은 코드·이슈·PR 읽기 전용이라 저장소를 바꾸지 않습니다.
+          </p>
+        </section>
       </>
     )
   }
@@ -3267,7 +3257,7 @@ export default function App() {
     }
 
     if (path === '/teams/public') {
-      return renderPublicTeams()
+      return PUBLIC_TEAMS_ENABLED ? renderPublicTeams() : renderNotFound()
     }
 
     // GitHub이 설치 직후 돌려보내는 Setup URL (로그인과 관계없이 같은 안내)
@@ -3325,7 +3315,9 @@ export default function App() {
           </button>
 
           <nav className="navigation">
-            {(MENUS[role] || MENUS.PUBLIC).map(([url, label]) => (
+            {(MENUS[role] || MENUS.PUBLIC)
+              .filter(([url]) => PUBLIC_TEAMS_ENABLED || url !== '/teams/public')
+              .map(([url, label]) => (
               <button
                 key={url}
                 className={

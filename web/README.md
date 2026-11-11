@@ -18,10 +18,10 @@
 
 | 경로 | 내용 | 누가 |
 | --- | --- | --- |
-| `/` | 홈 (설치 가이드 배너, 바로가기, 다른 팀 현황) | 누구나 |
+| `/` | 홈: 설치 버튼, 설치 3단계 요약, 모으는 정보·모으지 않는 정보 | 누구나 |
 | `/guide/install` | **설치 가이드**: 팀이 보는 유일한 안내. 단계별 설치 방법, 수집 항목, Request(조직 승인) | 누구나 |
 | `/install/complete` | GitHub App **Setup URL** (설치 완료·요청 안내) | 누구나 |
-| `/teams/public` | 다른 팀 현황 (공개 스냅샷 `teams.json`, 없으면 빈 화면) | 누구나 |
+| `/teams/public` | 다른 팀 현황 (공개 스냅샷 `teams.json`). **1차 배포에서는 숨김**: `App.jsx`의 `PUBLIC_TEAMS_ENABLED`를 true로 바꾸면 메뉴와 화면이 다시 나온다 | 누구나 |
 | `/my/repos` | 내 저장소: 모집 중인 사업·프로그램 지정 | 학생 (GitHub 로그인 + 가입) |
 | `/oz-7k2m9x` | 운영자 로그인 (메뉴에 없음) | 운영자 |
 | `/admin`, `/admin/users`, `/admin/programs`, `/admin/operators`, `/admin/audit` | 저장소 통계, 참여자, 사업·프로그램, 운영자 계정, 감사 기록 | 운영자 (직위별, `ADMIN_PAGE_ROLES`) |

@@ -212,108 +212,161 @@ h3 {
   margin-left: 10px;
 }
 
-/* 전체 폭 배너 */
+/* 홈 */
 
-.banner-full {
+.home-hero {
   position: relative;
   left: 50%;
   transform: translateX(-50%);
   width: 100vw;
-  margin: 0 0 34px;
-  display: grid;
-  gap: 12px;
-}
-
-.hero-banner {
-  width: 100%;
-  min-height: 385px;
-  background: linear-gradient(
-    110deg,
-    #173766,
-    #2958a6,
-    #4378ca
-  );
-  background-size: cover;
-  background-position: center;
-  border: 0;
+  margin: -30px 0 40px;
+  padding: 72px max(5vw, 32px) 64px;
+  background: linear-gradient(110deg, #173766, #2958a6, #4378ca);
   color: #fff;
-  text-align: left;
-  padding: 55px max(5vw, 32px);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
 }
 
-.hero-banner > span {
+.home-hero > span {
   color: #cbdfff;
   font-size: 13px;
   letter-spacing: 2px;
   font-weight: 800;
 }
 
-.hero-banner h1 {
-  font-size: clamp(32px, 4vw, 55px);
+.home-hero h1 {
+  font-size: clamp(30px, 4vw, 50px);
   color: #fff;
-  margin: 22px 0 14px;
+  margin: 18px 0 14px;
   line-height: 1.25;
   word-break: keep-all;
 }
 
-.hero-banner p {
+.home-hero p {
   font-size: 17px;
   color: #e8effe;
   line-height: 1.8;
+  margin: 0;
+  word-break: keep-all;
 }
 
-.hero-banner > strong {
-  background: #fff;
-  color: #2452a1;
-  padding: 14px 20px;
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 28px;
+}
+
+.home-primary,
+.home-secondary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 46px;
+  padding: 0 20px;
   border-radius: 8px;
-  margin-top: 15px;
+  font-size: 15px;
+  font-weight: 700;
 }
 
-/* 바로가기 */
+.home-primary {
+  background: #fff;
+  color: #1f4c96;
+  border: 1px solid #fff;
+}
 
-.shortcut-grid {
+.home-primary:hover {
+  background: #eef4ff;
+}
+
+.home-secondary {
+  background: transparent;
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+}
+
+.home-secondary:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.home-section {
+  margin-bottom: 36px;
+}
+
+.home-section h2 {
+  font-size: 21px;
+  margin: 0 0 16px;
+}
+
+.home-steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 18px;
-  margin-bottom: 26px;
 }
 
-.shortcut-grid button {
+.home-steps li {
   background: #fff;
   border: 1px solid #e0e8f2;
   border-radius: 13px;
-  padding: 25px;
-  text-align: left;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
+  padding: 24px;
 }
 
-.shortcut-grid button:hover {
-  border-color: #adc5e9;
-  background: #f9fbff;
-}
-
-.shortcut-grid span {
+.home-steps span {
   color: #3169c8;
   font-size: 12px;
   font-weight: 800;
 }
 
-.shortcut-grid strong {
+.home-steps strong {
+  display: block;
   color: #234365;
-  font-size: 16px;
+  font-size: 17px;
+  margin: 10px 0 8px;
 }
 
-.shortcut-grid small {
-  color: #8b9bb0;
-  font-size: 12px;
+.home-steps p,
+.home-note {
+  color: #5d7088;
+  font-size: 14px;
+  line-height: 1.7;
+  margin: 0;
+  word-break: keep-all;
+}
+
+.home-note {
+  margin-top: 14px;
+}
+
+.home-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 40px;
+  background: #fff;
+  border: 1px solid #e0e8f2;
+  border-radius: 13px;
+  padding: 26px 28px;
+}
+
+.home-facts h2 {
+  font-size: 17px;
+  margin-bottom: 10px;
+}
+
+.home-facts ul {
+  margin: 0;
+  padding-left: 18px;
+  color: #4a5f78;
+  font-size: 14px;
+  line-height: 1.9;
+}
+
+.home-facts > p {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid #edf1f6;
+  color: #6b7d93;
+  font-size: 13px;
 }
 
 /* 공통 패널 */
@@ -601,30 +654,6 @@ h3 {
 
 /* 관리자 배너 미리보기 */
 
-.banner-preview {
-  min-height: 210px;
-  margin-top: 22px;
-  padding: 30px;
-  color: white;
-  background: linear-gradient(
-    110deg,
-    #163465,
-    #3a72c9
-  );
-  background-position: center;
-  background-size: cover;
-  border-radius: 11px;
-}
-
-.banner-preview h2 {
-  color: white;
-  font-size: 26px;
-}
-
-.banner-preview p {
-  color: #e1ebff;
-}
-
 /* 성공, 오류 */
 
 .notice,
@@ -765,16 +794,17 @@ h3 {
     padding: 10px 8px;
   }
 
-  .hero-banner {
-    min-height: 320px;
-    padding: 38px 24px;
+  .home-hero {
+    margin-top: -22px;
+    padding: 44px 20px 40px;
   }
 
-  .hero-banner h1 {
-    font-size: 32px;
+  .home-hero h1 {
+    font-size: 28px;
   }
 
-  .shortcut-grid,
+  .home-steps,
+  .home-facts,
   .metric-grid,
   .team-grid {
     grid-template-columns: 1fr;
