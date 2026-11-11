@@ -14,17 +14,19 @@
 | 쓰면 안 되는 경로 | `web/dist/data/` (공개 JSON 자리), `/api`, `/auth` |
 | 상태 변경 요청 | `X-CSRF-Token` 헤더 (값은 `GET /api/me`의 `csrf_token`) |
 
-## 화면 (명세 기준)
+## 화면 (11/11 기준, 팀·프로젝트 화면은 없음: 결정 0003)
 
-| 경로(예) | 내용 | 단계 |
+| 경로 | 내용 | 누가 |
 | --- | --- | --- |
-| `/` | 공개 요약 (승인된 팀명과 집계만, 9장) | P0 |
-| `/install` | **참여 안내 페이지**: 설치 링크, 수집 항목, 공개 범위, 삭제 정책(30일), 조직 소유자만 설치 가능(일반 멤버는 요청) | **M1 (11/2~11/4)** |
-| `/install/complete` | GitHub App **Setup URL** (설치 완료 안내) | M1 |
-| `/projects/:id` | 프로젝트 활동, 통계 | P0 |
-| `/admin` | 팀명 승인, 무활동, 파이프라인 상태 | P1 |
+| `/` | 홈 (설치 가이드 배너, 바로가기, 다른 팀 현황) | 누구나 |
+| `/guide/install` | **설치 가이드**: 팀이 보는 유일한 안내. 단계별 설치 방법, 수집 항목, Request(조직 승인) | 누구나 |
+| `/install/complete` | GitHub App **Setup URL** (설치 완료·요청 안내) | 누구나 |
+| `/teams/public` | 다른 팀 현황 (공개 스냅샷 `teams.json`, 없으면 빈 화면) | 누구나 |
+| `/my/repos` | 내 저장소: 모집 중인 사업·프로그램 지정 | 학생 (GitHub 로그인 + 가입) |
+| `/oz-7k2m9x` | 운영자 로그인 (메뉴에 없음) | 운영자 |
+| `/admin`, `/admin/users`, `/admin/programs`, `/admin/operators`, `/admin/audit` | 저장소 통계, 참여자, 사업·프로그램, 운영자 계정, 감사 기록 | 운영자 (직위별, `ADMIN_PAGE_ROLES`) |
 
-설치 링크: `https://github.com/apps/<app-slug>/installations/new` (App 생성 후 slug 확정)
+설치 링크: `https://github.com/apps/student-github-dashboard/installations/new` (`src/api.js`의 `INSTALL_URL`. App 이름을 바꾸면 함께 바꾼다)
 
 ## 로컬에서 보기
 

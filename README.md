@@ -1,6 +1,6 @@
 # student-github-dashboard
 
-참여자가 GitHub App을 설치하면 repo 활동(commit, PR, issue)을 자동 수집해 공개/관리 대시보드로 보여주는 서비스.
+사업단 팀이 저장소에 GitHub App을 설치하면 활동(commit, PR, issue, PR 리뷰)을 자동 수집해 사업·프로그램별 관리 대시보드로 보여주는 서비스. 팀은 설치만 하면 되고 사이트 가입은 필요 없다 ([결정 0003](docs/decisions/0003-programs-instead-of-teams.md)).
 
 ```
 GitHub ──webhook──▶ API Gateway ─▶ Lambda(서명 검증) ─▶ S3 raw + SQS(+DLQ) ─▶ EC2 워커 ─▶ RDS(PostgreSQL)
@@ -12,6 +12,7 @@ GitHub ──webhook──▶ API Gateway ─▶ Lambda(서명 검증) ─▶ S3
 
 | 문서 | 내용 |
 | --- | --- |
+| [운영 인수인계](docs/runbook/handover.md) | **운영을 넘겨받는 사람은 여기부터.** 넘겨받을 계정, 바꾸면 안 되는 App 설정, 학기·주간 할 일, 장애 대응 |
 | [개발 명세서 v1.0 (확정본)](docs/spec/student-github-dashboard-spec-v1.0.md) | 아키텍처, 자원 설정값, 데이터 계약, 일정, 점검조건 (**기준 문서**) |
 | [작업 지침](CONTRIBUTING.md) | 브랜치/PR 규칙, 금지 사항, 역할별 담당 디렉터리 |
 | [개발 환경](compose/local/README.md) | 로컬(Docker) ↔ AWS 전환, 테스트, 운영과 다른 점 |
@@ -45,7 +46,7 @@ api/worker 코드는 각 폴더의 `Dockerfile`로 로컬 스택과 AWS(EC2)에 
 | 날짜 | 완료 기준 |
 | --- | --- |
 | 11/5 (목) | **M1**: App 설치 → 설치자와 repo 목록이 DB에 등록 |
-| 11/19 | **P0**: push/PR/issue 수집, 로그인, 팀/프로젝트, 활동 조회 |
+| 11/19 | **P0**: push/PR/issue 수집, 로그인, 활동 조회 (팀/프로젝트는 사업·프로그램 지정으로 대체, 결정 0003) |
 | 11/26 | **P1**: backfill/reconcile, 공개 스냅샷, 관리자 화면 |
 | 11/30 | RUNBOOK, 최종 `pg_dump`, 삭제/인계 결정, 제출 |
 
@@ -55,7 +56,7 @@ api/worker 코드는 각 폴더의 `Dockerfile`로 로컬 스택과 AWS(EC2)에 
 | --- | --- |
 | A 인프라/수신 | 비용 통제, Terraform 전체, Lambda/API GW/SQS/S3/CloudFront/EC2, Compose, 시험 증빙 |
 | B 수집 백엔드 | 워커, DB 스키마/마이그레이션, 멱등 upsert, backfill/reconcile, 공개 스냅샷 |
-| C 웹 API/프런트 | OAuth, 팀/프로젝트/repo API, 관리자 API, SPA, 안내 페이지, RUNBOOK |
+| C 웹 API/프런트 | OAuth, 내 저장소·사업·프로그램 API, 관리자 API, SPA, 안내 페이지, RUNBOOK |
 
 ## 디렉터리
 

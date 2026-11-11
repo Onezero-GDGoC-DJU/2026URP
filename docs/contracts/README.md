@@ -23,8 +23,5 @@ A, B, C 사이의 인터페이스. 명세 7장(데이터 계약)과 8장(API)을
 | 항목 | 현재 초안 | 정할 사람 | 기한 |
 | --- | --- | --- | --- |
 | `processed_deliveries.status` 값 | `PROCESSED`, `IGNORED`, `FAILED` | B | 첫 마이그레이션 PR |
-| `projects.status` 값 | 미정 | C | P0 |
-| **프로젝트 생성 API** | 명세 8장에 없음 → 예: `POST /api/teams/{id}/projects` | C 제안, 3인 승인 | P0 시작 전 |
-| 팀명 규칙 | 2~30자, 한글/영문/숫자/공백/`_.-` | C | 11/19 |
 | 세션 쿠키 이름, CSRF 헤더 | `session`, `X-CSRF-Token` | C | P0 |
 | 큐 상태를 DB에 남기는 테이블 (관리자 파이프라인 화면) | 미정 | B, C | P1 |
