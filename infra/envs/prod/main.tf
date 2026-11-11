@@ -4,6 +4,9 @@
 #   ── 여기서 sgd가 SSM 비밀값(db-password, origin-verify 등)을 생성 ──
 #   3. network, data, app  (11/4)
 #   4. web, deploy 번들    (11/12)
+#
+# 수집을 쉬는 동안(collect_enabled = false)에는 켜 둔 시간만큼 과금되는 data(RDS)와 app(EC2, 퍼블릭 IP)을 만들지 않는다.
+# 수신(ingest), 화면(web), 네트워크(VPC, 보안그룹: 무료), 비밀값은 그대로 둔다. 'sgd aws close' / 'sgd aws open'.
 
 module "cost" {
   source             = "../../modules/cost"
@@ -33,6 +36,7 @@ module "network" {
 
 module "data" {
   source = "../../modules/data"
+  count  = var.collect_enabled ? 1 : 0
 
   subnet_ids          = module.network.private_subnet_ids
   security_group_id   = module.network.db_security_group_id
@@ -42,6 +46,7 @@ module "data" {
 
 module "app" {
   source = "../../modules/app"
+  count  = var.collect_enabled ? 1 : 0
 
   instance_type     = var.instance_type
   subnet_id         = module.network.public_subnet_id
@@ -60,6 +65,17 @@ module "web" {
   source = "../../modules/web"
 
   web_bucket_name          = var.web_bucket_name
-  app_origin_domain        = module.app.public_dns
+  app_origin_domain        = var.collect_enabled ? module.app[0].public_dns : ""
   origin_verify_param_name = module.secrets.names["origin-verify"]
+}
+
+# count를 붙이기 전에 만든 자원을 그대로 쓴다 (다시 만들지 않는다)
+moved {
+  from = module.data
+  to   = module.data[0]
+}
+
+moved {
+  from = module.app
+  to   = module.app[0]
 }

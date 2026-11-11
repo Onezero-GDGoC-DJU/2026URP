@@ -26,6 +26,8 @@
 | `/oz-7k2m9x` | 운영자 로그인 (메뉴에 없음) | 운영자 |
 | `/admin`, `/admin/users`, `/admin/programs`, `/admin/operators`, `/admin/audit` | 저장소 통계, 참여자, 사업·프로그램, 운영자 계정, 감사 기록 | 운영자 (직위별, `ADMIN_PAGE_ROLES`) |
 
+서버(EC2)를 꺼 둔 동안(`sgd aws pause`)에도 `/`, `/guide/install`, `/install/complete`는 로그인 확인(`/api/me`)을 기다리지 않고 바로 뜬다 (`App.jsx`의 `OPEN_PATHS`). `/api/me`가 8초 안에 답하지 않거나 5xx면 로그인 버튼을 숨기고, `/my/repos`와 운영자 로그인 화면에는 '쉬고 있습니다' 안내를 보여 준다.
+
 설치 링크: `https://github.com/apps/student-github-dashboard/installations/new` (`src/api.js`의 `INSTALL_URL`. App 이름을 바꾸면 함께 바꾼다)
 
 ## 로컬에서 보기

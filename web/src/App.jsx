@@ -219,6 +219,16 @@ const ADMIN_ENTRY = '/oz-7k2m9x'
 // 가입 정보가 없어도 가입 화면으로 보내지 않는 공개 화면
 const PUBLIC_PATHS = ['/', '/guide/install', '/teams/public', '/install/complete', ADMIN_ENTRY]
 
+// 로그인 확인(/api/me)을 기다리지 않고 바로 보여 주는 안내 화면.
+// 서버(EC2)를 꺼 둔 동안에도 화면 파일은 S3·CloudFront에서 그대로 나오므로 이 화면들은 늘 떠야 한다
+const OPEN_PATHS = ['/', '/guide/install', '/teams/public', '/install/complete']
+
+// 서버가 꺼져 있을 때 '쉬는 중' 안내를 보여 주는 화면 (관리자 화면은 평소처럼 드러내지 않는다)
+const PAUSED_PATHS = ['/my/repos', ADMIN_ENTRY]
+
+// /api/me를 기다리는 시간(ms). 넘으면 서버가 꺼져 있는 것으로 본다
+const SESSION_TIMEOUT = 8000
+
 // GitHub 로그인을 다녀오는 동안 '어디서 시작했는지' 기억 (운영자면 바로 관리자 화면으로)
 const AFTER_LOGIN_KEY = 'sgd-after-login'
 
@@ -651,6 +661,8 @@ export default function App() {
 
   const [session, setSession] = useState(null)
   const [loginChecked, setLoginChecked] = useState(false)
+  // 서버(api)가 응답하지 않음: 연결 실패, 5xx, 시간 초과. 운영에서 EC2를 꺼 둔 동안이 그렇다 (sgd aws pause)
+  const [apiDown, setApiDown] = useState(false)
   const [previewRole, setPreviewRole] = useState('')
 
   const [message, setMessage] = useState(
@@ -765,9 +777,10 @@ export default function App() {
     sessionStorage.removeItem(AFTER_LOGIN_KEY)
 
     try {
-      const result = await api('/api/me')
+      const result = await api('/api/me', { timeout: SESSION_TIMEOUT })
 
       setSession(result)
+      setApiDown(false)
       setPreviewRole('')
       // 이미 저장한 가입 정보는 다시 묻지 않게 채워 둔다 (동의만 다시 받거나 학번만 빠진 경우)
       const profile = result.profile || {}
@@ -798,8 +811,16 @@ export default function App() {
       return result
     } catch (err) {
       setSession(null)
+      // 401은 로그인하지 않은 것이다. 그 밖에는 서버가 응답하지 않는 것이라 로그인 버튼을 감추고,
+      // 로그인이 필요한 화면에서만 '쉬는 중' 안내를 보여 준다 (안내 화면에는 아무것도 띄우지 않는다)
+      setApiDown(err.status !== 401)
 
-      if (err.status !== 401) {
+      const here = window.location.pathname
+      if (
+        err.status !== 401 &&
+        !OPEN_PATHS.includes(here) &&
+        !PAUSED_PATHS.includes(here)
+      ) {
         setMessage('로그인 상태를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.')
       }
 
@@ -3201,6 +3222,23 @@ export default function App() {
     )
   }
 
+  // 서버를 꺼 둔 동안: 로그인이 필요한 화면 대신 보여 준다
+  function renderPaused() {
+    return (
+      <Panel title="지금은 로그인과 활동 조회를 쉬고 있습니다.">
+        <p>
+          GitHub App 설치는 그대로 할 수 있습니다. 설치한 저장소의 기록은 다시 열 때 설치 전 것까지 함께 가져옵니다.
+        </p>
+        <button
+          className="primary-button"
+          onClick={() => navigate('/guide/install')}
+        >
+          설치 가이드 보기
+        </button>
+      </Panel>
+    )
+  }
+
   function renderLoginNeeded() {
     return (
       <Panel title="GitHub로 로그인하세요.">
@@ -3223,13 +3261,16 @@ export default function App() {
     !PUBLIC_PATHS.includes(path)
 
   function renderPage() {
-    if (!loginChecked) {
+    // 안내 화면은 로그인 확인을 기다리지 않는다 (서버가 꺼져 있어도 바로 보인다)
+    if (!loginChecked && !OPEN_PATHS.includes(path)) {
       return (
         <div className="loading">
           로그인 상태 확인 중...
         </div>
       )
     }
+
+    if (apiDown && PAUSED_PATHS.includes(path)) return renderPaused()
 
     // 동의 안내는 학생 화면에만. 공개 화면(설치 가이드, 설치 완료 등)은 그대로 보여 준다
     if (signupActive) {
@@ -3343,12 +3384,15 @@ export default function App() {
             )}
 
             {role === 'PUBLIC' ? (
-              <button
-                className="primary-button"
-                onClick={() => githubLogin('/my/repos')}
-              >
-                GitHub 로그인
-              </button>
+              loginChecked &&
+              !apiDown && (
+                <button
+                  className="primary-button"
+                  onClick={() => githubLogin('/my/repos')}
+                >
+                  GitHub 로그인
+                </button>
+              )
             ) : (
               <button
                 className="secondary-button"

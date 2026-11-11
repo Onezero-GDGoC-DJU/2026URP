@@ -9,8 +9,9 @@ variable "web_bucket_name" {
 }
 
 variable "app_origin_domain" {
-  description = "EC2 EIP의 퍼블릭 DNS (ec2-x-x-x-x.ap-northeast-2.compute.amazonaws.com)"
+  description = "EC2 EIP의 퍼블릭 DNS (ec2-x-x-x-x.ap-northeast-2.compute.amazonaws.com). 빈 값이면 EC2가 없는 것(수집을 쉬는 동안)"
   type        = string
+  default     = ""
 }
 
 variable "origin_verify_param_name" {

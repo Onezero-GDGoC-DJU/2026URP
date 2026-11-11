@@ -22,6 +22,12 @@
   sgd aws show github         GitHub App 설정에 넣을 주소 (Webhook, Callback, Setup)
   sgd aws show webhook-secret GitHub App에 넣을 webhook secret 표시
   sgd aws deploy [--version v0.2.0]   EC2 재배포 (버전을 주면 tfvars 변경 + apply 후 배포)
+  sgd aws pause               EC2와 RDS 끄기 (비용 줄이기. 지우지 않음. 수신과 안내 화면은 계속 동작)
+  sgd aws resume              RDS와 EC2 다시 켜기 (api가 응답할 때까지 확인)
+  sgd aws backup              운영 DB를 .sgd/backup/에 내려받고 복원 시험까지 한다 (EC2·RDS가 켜져 있어야 함)
+  sgd aws restore [파일] [--check]   백업을 운영 DB에 복원 (--check: 임시 DB에 복원해 확인만)
+  sgd aws close               백업한 뒤 EC2, 퍼블릭 IP, RDS 삭제 (비용 0. 수신과 안내 화면은 계속 동작)
+  sgd aws open                EC2, 퍼블릭 IP, RDS를 다시 만들고 가장 최근 백업을 복원
 """
 
 import argparse
@@ -257,6 +263,13 @@ def build_parser():
     s = asub.add_parser("secret"); s.add_argument("name"); s.add_argument("file", nargs="?")
     s = asub.add_parser("show"); s.add_argument("name")
     s = asub.add_parser("deploy"); s.add_argument("--version"); s.add_argument("--yes", action="store_true")
+    s = asub.add_parser("pause"); s.add_argument("--yes", action="store_true")
+    asub.add_parser("resume")
+    asub.add_parser("backup")
+    s = asub.add_parser("close"); s.add_argument("--yes", action="store_true")
+    s = asub.add_parser("open"); s.add_argument("--yes", action="store_true")
+    s = asub.add_parser("restore"); s.add_argument("file", nargs="?"); s.add_argument("--check", action="store_true")
+    s.add_argument("--yes", action="store_true")
     return p
 
 
@@ -324,6 +337,18 @@ def main(argv=None):
                 aws.show_secret(args.name)
             elif args.aws_cmd == "deploy":
                 aws.deploy(args.version, args.yes)
+            elif args.aws_cmd == "pause":
+                aws.pause(args.yes)
+            elif args.aws_cmd == "resume":
+                aws.resume()
+            elif args.aws_cmd == "backup":
+                aws.backup()
+            elif args.aws_cmd == "close":
+                aws.close(args.yes)
+            elif args.aws_cmd == "open":
+                aws.reopen(args.yes)
+            elif args.aws_cmd == "restore":
+                aws.restore(args.file, check_only=args.check, auto_yes=args.yes)
     except Abort as e:
         fail(str(e))
         return 1
