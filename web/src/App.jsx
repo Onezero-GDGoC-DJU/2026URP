@@ -6,26 +6,14 @@ import {
   INSTALL_URL,
   api,
   safeLink,
-  safeBanner,
 } from './api'
 import './App.css'
 
 // 설치 가이드는 App 소개 페이지(Install 버튼)부터 안내한다
 const APP_PAGE_URL = INSTALL_URL.replace(/\/installations\/new$/, '')
 
-const DEFAULT_BANNER = {
-  id: 'install-guide',
-  title: 'GitHub App 설치 가이드',
-  body: '프로젝트 저장소를 연결하고 활동을 확인하세요.',
-  image: '',
-  link_url: '/guide/install',
-}
-
-const BANNER_FILES = Object.keys(
-  import.meta.glob(
-    '/public/banners/*.{png,jpg,jpeg,webp,svg}'
-  )
-).map((name) => name.replace('/public', ''))
+// '다른 팀 현황'(공개 스냅샷, 명세 7-3)은 1차 배포에서 숨긴다. 공개 JSON이 생기면 true로 바꾼다
+const PUBLIC_TEAMS_ENABLED = false
 
 const GUIDE_STEPS = [
   {
@@ -38,33 +26,40 @@ const GUIDE_STEPS = [
   {
     title: '팀 저장소가 있는 계정 고르기',
     description:
-      '팀 저장소가 내 개인 계정에 있으면 내 계정을, 조직(Organization)에 있으면 그 조직을 고릅니다. 저장소 주소 github.com/<여기>/저장소이름 의 <여기> 부분이 고를 계정입니다.',
+      '팀 저장소가 내 개인 계정에 있으면 내 계정을, 조직(Organization)에 있으면 그 조직을 고릅니다. 저장소 주소 github.com/<여기>/저장소이름 의 <여기> 부분이 고를 계정입니다. 개인 계정의 저장소는 그 계정 주인만 설치할 수 있으므로, 팀원의 개인 계정에 있는 저장소라면 그 팀원이 설치합니다. 목록에 고를 계정이 없으면 저장소 주인에게 부탁하세요.',
     image: '/guide/install-2-account.png',
   },
   {
     title: '팀 저장소만 선택하기',
     description:
-      'Only select repositories를 고르고 Select repositories를 누릅니다. 검색창에 팀 저장소 이름을 입력하고 목록에서 클릭합니다. All repositories를 고르면 팀 프로젝트가 아닌 저장소까지 수집되므로 고르지 않습니다.',
+      'Only select repositories를 고르고 Select repositories를 누릅니다. 검색창에 팀 저장소 이름을 입력하고 목록에서 클릭합니다. 팀 저장소가 여러 개(예: 프론트엔드, 백엔드)면 모두 고릅니다. All repositories를 고르면 팀 프로젝트가 아닌 저장소까지 수집되므로 고르지 않습니다.',
     image: '/guide/install-3-repos.png',
   },
   {
     title: '확인하고 Install 누르기',
     description:
-      '선택한 저장소가 팀 저장소가 맞는지 확인하고 Install을 누릅니다. 권한은 코드·이슈·PR 읽기 전용입니다. 커밋·PR·이슈의 제목·상태·시각·링크와 작성자의 GitHub 로그인 ID를 저장하고, 코드 내용은 저장하지 않습니다. GitHub이 보내는 원본 이벤트(작성자 이메일 포함)는 90일 동안 보관한 뒤 삭제합니다.',
+      '선택한 저장소가 팀 저장소가 맞는지 확인하고 Install을 누릅니다. 권한은 코드·이슈·PR 읽기 전용입니다. 커밋·PR·이슈의 제목·상태·시각·링크, PR 리뷰의 상태·시각과 작성자의 GitHub 로그인 ID를 저장하고, 코드 내용과 리뷰 본문은 저장하지 않습니다. GitHub이 보내는 원본 이벤트(작성자 이메일 포함)는 90일 동안 보관한 뒤 삭제합니다.',
     image: '/guide/install-4-install.png',
   },
   {
     title: 'Install 대신 Request가 보이면',
     description:
       '조직 저장소인데 조직 Owner 권한이 없으면 Install 대신 Request 버튼이 나옵니다. Request를 누르면 조직 Owner에게 설치 요청이 가고, Owner가 승인해야 설치됩니다. 팀장이나 조직 Owner에게 승인을 부탁하세요.',
-    image: '/guide/step3-install.png',
+    image: '/guide/install-5-request.png',
   },
   {
     title: '설치 완료',
     description:
-      'Install을 누르면 이 사이트의 설치 완료 화면으로 돌아옵니다. 이후 커밋·PR·이슈 활동은 자동으로 수집되며 따로 할 일은 없습니다. 저장소를 바꾸려면 GitHub Settings → Applications(조직은 조직 Settings → GitHub Apps)에서 Configure를 누릅니다.',
+      'Install을 누르면 이 사이트의 설치 완료 화면으로 돌아옵니다. 설치 전의 커밋·PR·이슈·리뷰도 함께 가져오고, 이후 활동은 자동으로 수집되므로 따로 할 일은 없습니다. 프로젝트가 끝날 때까지 App을 지우지 마세요. 나중에 팀 저장소를 새로 만들었다면 GitHub Settings → Applications(조직은 조직 Settings → GitHub Apps)에서 student-github-dashboard의 Configure를 눌러 추가합니다.',
     image: '/guide/install-6-done.png',
   },
+]
+
+// 홈의 설치 요약 (자세한 내용은 GUIDE_STEPS)
+const HOME_STEPS = [
+  ['Install 누르기', '"GitHub App 설치하기"를 누르면 GitHub 페이지가 열립니다. 초록색 Install을 누릅니다.'],
+  ['팀 저장소만 고르기', '팀 저장소가 있는 계정을 고르고, Only select repositories에서 팀 저장소를 선택합니다.'],
+  ['Install 누르면 끝', '설치 전 기록까지 자동으로 모입니다. 프로젝트가 끝날 때까지 App을 지우지 마세요.'],
 ]
 
 const MENUS = {
@@ -186,9 +181,9 @@ const SIGNUP_CONSENT = [
     heading: '연결 저장소에서 수집하는 정보 (이 동의와 관계없음)',
     items: [
       '저장소 소유자가 GitHub App을 설치해 둔 동안, 가입이나 동의와 관계없이 그 저장소의 활동을 수집합니다. App을 설치하기 전의 기록도 같은 항목으로 가져올 수 있습니다.',
-      '데이터베이스에 저장하는 항목: 저장소 번호·이름·공개 여부, App이 설치된 계정의 로그인 ID와 사용자 번호, 커밋의 식별값(SHA)·메시지 첫 줄·시각·링크, PR·이슈의 번호·제목·상태·시각·링크, 작성자의 GitHub 로그인 ID와 사용자 번호',
+      '데이터베이스에 저장하는 항목: 저장소 번호·이름·공개 여부, App이 설치된 계정의 로그인 ID와 사용자 번호, 커밋의 식별값(SHA)·메시지 첫 줄·시각·링크, PR·이슈의 번호·제목·상태·시각(PR 병합 시각 포함)·링크, PR 리뷰의 상태·시각·링크, 작성자의 GitHub 로그인 ID와 사용자 번호',
       'GitHub 원본 이벤트: GitHub이 보내는 이벤트 내용 전체를 접근이 제한된 보관소에 90일 동안 그대로 보관합니다. 여기에는 커밋 메시지 전체, 변경된 파일 경로, 커밋 작성자·커미터·push한 사람의 이름과 이메일, PR·이슈 본문이 들어 있습니다.',
-      '코드 내용과 변경 내역(diff)은 수집하지 않습니다. 데이터베이스에는 커밋 메시지 첫 줄만 저장하고, 커밋 작성자의 이름·이메일과 PR·이슈 본문은 저장하지 않습니다.',
+      '코드 내용과 변경 내역(diff)은 수집하지 않습니다. 데이터베이스에는 커밋 메시지 첫 줄만 저장하고, 커밋 작성자의 이름·이메일과 PR·이슈·리뷰 본문은 저장하지 않습니다.',
       '수집을 멈추려면 저장소 소유자(조직 저장소는 조직 Owner)가 GitHub 설정에서 App을 제거하거나 그 저장소를 선택에서 빼야 합니다. 소유자가 아니면 소유자나 운영자에게 요청해 주세요.',
     ],
   },
@@ -241,19 +236,6 @@ const EMPTY_PROGRAM = {
   is_open: true,
 }
 
-const EMPTY_BANNER = {
-  id: null,
-  title: '',
-  body: '',
-  image: '',
-  link_url: '/guide/install',
-  program_id: '',
-  sort_order: 0,
-  starts_on: '',
-  ends_on: '',
-  is_active: true,
-}
-
 function getItems(data) {
   if (Array.isArray(data?.items)) return data.items
   if (Array.isArray(data)) return data
@@ -287,11 +269,6 @@ const ACTIVITY_KIND = {
 }
 
 // 내부 코드값을 화면에 보여 줄 말로
-const TEAM_STATUS = { PENDING: '승인 대기', APPROVED: '승인', REJECTED: '반려' }
-const TEAM_ROLE = { LEADER: '팀장', MEMBER: '팀원' }
-const INSTALL_STATUS = { ACTIVE: '설치됨', SUSPENDED: '일시 중지', REMOVED: '제거됨' }
-const ACCOUNT_TYPE = { User: '개인', Organization: '조직' }
-const REPO_SELECTION = { selected: '선택한 저장소', all: '모든 저장소' }
 const REPO_STATUS = { LINKED: '수집 중', UNLINKED: '제외됨' }
 const ITEM_STATE = {
   open: '열림',
@@ -686,10 +663,8 @@ export default function App() {
   )
   const [busy, setBusy] = useState(false)
 
-  const [banners, setBanners] = useState([DEFAULT_BANNER])
   const [publicTeams, setPublicTeams] = useState([])
 
-  const [teams, setTeams] = useState([])
   const [programs, setPrograms] = useState([])
   // 내 저장소 (GET /api/my/repos). null = 아직 안 불러옴
   const [myRepos, setMyRepos] = useState(null)
@@ -734,28 +709,6 @@ export default function App() {
   })
   const [adminOtp, setAdminOtp] = useState('')
   const [otpSetup, setOtpSetup] = useState(null)
-  const [installations, setInstallations] = useState([])
-  const [installRepos, setInstallRepos] = useState([])
-
-  const [teamName, setTeamName] = useState('')
-  const [projectForm, setProjectForm] = useState({
-    teamId: '',
-    title: '',
-    programId: '',
-  })
-
-  const [selectedProject, setSelectedProject] =
-    useState('')
-
-  const [selectedInstallation, setSelectedInstallation] =
-    useState('')
-
-  const [stats, setStats] = useState(null)
-  const [activities, setActivities] = useState([])
-  const [dateRange, setDateRange] = useState({
-    from: '',
-    to: '',
-  })
 
   const [overview, setOverview] = useState({})
   const [adminRepos, setAdminRepos] = useState([])
@@ -764,23 +717,16 @@ export default function App() {
   // 새로고침 버튼이나 같은 저장소 재클릭: 합계·저장소 표·상세를 다시 불러온다 (시연 중 새 활동 확인)
   const [adminRepoReload, setAdminRepoReload] = useState(0)
   const [adminPrograms, setAdminPrograms] = useState([])
-  const [adminTeams, setAdminTeams] = useState([])
-  const [adminBanners, setAdminBanners] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
   const [reconcileRun, setReconcileRun] = useState(null)
 
   const [filters, setFilters] = useState({
     program_id: '',
-    team_id: '',
     status: 'LINKED',
   })
 
   const [programForm, setProgramForm] = useState({
     ...EMPTY_PROGRAM,
-  })
-
-  const [bannerForm, setBannerForm] = useState({
-    ...EMPTY_BANNER,
   })
 
   // 실제 권한은 /api/me의 user.role로 결정
@@ -789,27 +735,6 @@ export default function App() {
     !session?.user && Boolean(previewRole)
 
   const csrf = session?.csrf_token || ''
-  const myTeams = session?.teams || []
-
-  const projects = teams.flatMap((team) =>
-    (team.projects || []).map((project) => ({
-      ...project,
-      team_id: project.team_id ?? team.id,
-      team_name: team.name,
-    }))
-  )
-
-  const currentProject = projects.find(
-    (project) =>
-      String(project.id) === String(selectedProject)
-  )
-
-  const isLeader = myTeams.some(
-    (team) =>
-      String(team.id) ===
-        String(currentProject?.team_id) &&
-      team.my_role === 'LEADER'
-  )
 
   function navigate(nextPath) {
     if (window.location.pathname !== nextPath) {
@@ -819,22 +744,6 @@ export default function App() {
     setPath(nextPath)
     setError('')
     window.scrollTo(0, 0)
-  }
-
-  function followLink(url) {
-    const link = safeLink(url)
-
-    if (!link) return
-
-    if (link.startsWith('/')) {
-      navigate(link)
-    } else {
-      window.open(
-        link,
-        '_blank',
-        'noopener,noreferrer'
-      )
-    }
   }
 
   function githubLogin(next = '/') {
@@ -900,38 +809,6 @@ export default function App() {
     }
   }
 
-  async function refreshTeams(info = session) {
-    const mine = info?.teams || []
-
-    const details = await Promise.all(
-      mine.map(async (team) => {
-        try {
-          const response = await api(
-            `/api/teams/${team.id}`
-          )
-
-          const data = response.item || response
-
-          return {
-            ...team,
-            ...data,
-            projects:
-              data.projects ||
-              response.projects ||
-              [],
-          }
-        } catch {
-          return {
-            ...team,
-            projects: [],
-          }
-        }
-      })
-    )
-
-    setTeams(details)
-  }
-
   async function refreshMyRepos() {
     const [repos, open] = await Promise.all([
       api('/api/my/repos'),
@@ -980,11 +857,6 @@ export default function App() {
     }
   }
 
-  async function refreshInstallations() {
-    const result = await api('/api/installations/mine')
-    setInstallations(getItems(result))
-  }
-
   async function refreshAdmin(currentRole) {
     const endpoints = [
       ['/api/admin/overview', setOverview],
@@ -992,8 +864,6 @@ export default function App() {
       ['/api/admin/users', setAdminUsers],
       ...(MANAGER_ROLES.includes(currentRole)
         ? [
-            ['/api/admin/teams', setAdminTeams],
-            ['/api/admin/banners', setAdminBanners],
             ['/api/admin/audit', setAuditLogs],
             ['/api/admin/reconcile', setReconcileRun],
           ]
@@ -1056,8 +926,7 @@ export default function App() {
       if (STATS_ROLES.includes(role)) {
         await refreshAdmin(role)
       } else {
-        const updatedSession = await refreshSession()
-        await refreshTeams(updatedSession)
+        await refreshSession()
       }
 
       return true
@@ -1200,50 +1069,10 @@ export default function App() {
     }
   }, [])
 
-  // 공개 배너 조회
-  useEffect(() => {
-    let active = true
-
-    api('/api/banners')
-      .then((result) => {
-        if (!active) return
-
-        const list = getItems(result)
-
-        if (list.length === 0) {
-          setBanners([DEFAULT_BANNER])
-          return
-        }
-
-        const guideBanner = list.find(
-          (banner) =>
-            banner.link_url === '/guide/install'
-        )
-
-        setBanners(
-          guideBanner
-            ? [
-                guideBanner,
-                ...list.filter(
-                  (item) => item !== guideBanner
-                ),
-              ]
-            : [DEFAULT_BANNER, ...list]
-        )
-      })
-      .catch(() => {
-        if (active) {
-          setBanners([DEFAULT_BANNER])
-        }
-      })
-
-    return () => {
-      active = false
-    }
-  }, [])
-
   // 승인된 팀의 공개 주간 통계
   useEffect(() => {
+    if (!PUBLIC_TEAMS_ENABLED) return
+
     fetch('/data/public/teams.json', {
       credentials: 'same-origin',
     })
@@ -1334,111 +1163,6 @@ export default function App() {
     }
   }, [path, session, isPreview])
 
-  // STUDENT 전용 데이터
-  useEffect(() => {
-    if (role !== 'STUDENT' || isPreview) return
-
-    refreshTeams().catch(() => {})
-
-    refreshInstallations().catch(() => {})
-
-    api('/api/programs')
-      .then((result) => {
-        setPrograms(getItems(result))
-      })
-      .catch(() => setPrograms([]))
-  }, [role, session, isPreview])
-
-  // GitHub App 설치 콜백
-  useEffect(() => {
-    if (
-      path === '/install/complete' &&
-      role === 'STUDENT' &&
-      !isPreview
-    ) {
-      // 주소창의 installation_id를 읽지 않습니다.
-      // /api/installations/mine이 아직 없으면(404) 공개 설치 완료 화면을 그대로 보여 준다
-      refreshInstallations().catch(() => {})
-    }
-  }, [path, role, isPreview])
-
-  // 설치된 저장소 조회
-  useEffect(() => {
-    if (
-      !selectedInstallation ||
-      role !== 'STUDENT' ||
-      isPreview
-    ) {
-      setInstallRepos([])
-      return
-    }
-
-    api(
-      `/api/installations/${encodeURIComponent(
-        selectedInstallation
-      )}/repos`
-    )
-      .then((result) => {
-        setInstallRepos(getItems(result))
-      })
-      .catch(() => setInstallRepos([]))
-  }, [selectedInstallation, role, isPreview])
-
-  // 프로젝트 상세 경로
-  useEffect(() => {
-    const match = path.match(/^\/projects\/(\d+)$/)
-
-    if (match) {
-      setSelectedProject(match[1])
-    }
-  }, [path])
-
-  // 내 프로젝트 활동 통계
-  useEffect(() => {
-    if (
-      !selectedProject ||
-      role !== 'STUDENT' ||
-      isPreview
-    ) {
-      setStats(null)
-      setActivities([])
-      return
-    }
-
-    const params = new URLSearchParams()
-
-    if (dateRange.from) {
-      params.set('from', dateRange.from)
-    }
-
-    if (dateRange.to) {
-      params.set('to', dateRange.to)
-    }
-
-    Promise.all([
-      api(
-        `/api/projects/${selectedProject}/stats?${params}`
-      ),
-      api(
-        `/api/projects/${selectedProject}/activities?${params}`
-      ),
-    ])
-      .then(([statsResult, activitiesResult]) => {
-        setStats(statsResult)
-        setActivities(getItems(activitiesResult))
-      })
-      .catch(() => {
-        setStats(null)
-        setActivities([])
-      })
-  }, [
-    selectedProject,
-    dateRange.from,
-    dateRange.to,
-    role,
-    isPreview,
-  ])
-
   // ADMIN·PROFESSOR 데이터 (통계)
   useEffect(() => {
     if (!STATS_ROLES.includes(role) || isPreview) return
@@ -1455,10 +1179,6 @@ export default function App() {
       params.set('program_id', filters.program_id)
     }
 
-    if (filters.team_id) {
-      params.set('team_id', filters.team_id)
-    }
-
     if (filters.status) {
       params.set('status', filters.status)
     }
@@ -1470,7 +1190,6 @@ export default function App() {
       .catch(() => setAdminRepos([]))
   }, [
     filters.program_id,
-    filters.team_id,
     filters.status,
     role,
     isPreview,
@@ -1536,87 +1255,91 @@ export default function App() {
   }
 
   function renderHome() {
+    const myHome = STATS_ROLES.includes(role) ? '/admin' : '/my/repos'
+
     return (
       <>
-        <div className="banner-full">
-          {banners.map((banner, index) => {
-            const image = safeBanner(banner.image)
-
-            return (
+        <section className="home-hero">
+          <span>SW중심대학 · 팀 프로젝트</span>
+          <h1>팀 저장소에 GitHub App을 설치하세요</h1>
+          <p>
+            설치만 하면 커밋·PR·이슈·리뷰 활동이 자동으로 모입니다.
+            <br />
+            이 사이트에 가입할 필요는 없습니다.
+          </p>
+          <div className="home-actions">
+            <a
+              href={APP_PAGE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="home-primary"
+            >
+              GitHub App 설치하기 ↗
+            </a>
+            <button
+              type="button"
+              className="home-secondary"
+              onClick={() => navigate('/guide/install')}
+            >
+              설치 가이드 보기
+            </button>
+            {role !== 'PUBLIC' && !isPreview && (
               <button
                 type="button"
-                className="hero-banner"
-                key={banner.id || index}
-                style={
-                  image
-                    ? {
-                        backgroundImage:
-                          `linear-gradient(90deg,` +
-                          `rgba(15,41,83,.85),` +
-                          `rgba(15,41,83,.25)),` +
-                          `url("${image}")`,
-                      }
-                    : undefined
-                }
-                onClick={() =>
-                  followLink(
-                    safeLink(banner.link_url) ||
-                      '/guide/install'
-                  )
-                }
+                className="home-secondary"
+                onClick={() => navigate(myHome)}
               >
-                <span>SW중심대학 · PROGRAM</span>
-                <h1>{banner.title}</h1>
-                <p>{banner.body}</p>
-                <strong>자세히 보기 →</strong>
+                {STATS_ROLES.includes(role) ? '관리자 화면' : '내 저장소'}
               </button>
-            )
-          })}
-        </div>
+            )}
+          </div>
+        </section>
 
-        <div className="shortcut-grid">
-          <button onClick={() => navigate('/guide/install')}>
-            <span>01</span>
-            <strong>GitHub App 설치 가이드</strong>
-            <small>단계별 설치 방법 확인</small>
-          </button>
+        <section className="home-section">
+          <h2>설치는 3단계면 끝납니다</h2>
+          <ol className="home-steps">
+            {HOME_STEPS.map(([title, body], index) => (
+              <li key={title}>
+                <span>{String(index + 1).padStart(2, '0')}</span>
+                <strong>{title}</strong>
+                <p>{body}</p>
+              </li>
+            ))}
+          </ol>
+          <p className="home-note">
+            조직 저장소에서 Install 대신 Request가 보이면 조직 Owner가 승인해야 합니다.{' '}
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => navigate('/guide/install')}
+            >
+              자세한 방법 보기
+            </button>
+          </p>
+        </section>
 
-          <button onClick={() => navigate('/teams/public')}>
-            <span>02</span>
-            <strong>다른 팀 현황</strong>
-            <small>팀별 활동 비교</small>
-          </button>
-
-          <button
-            onClick={() =>
-              role === 'PUBLIC'
-                ? window.open(
-                    APP_PAGE_URL,
-                    '_blank',
-                    'noopener,noreferrer'
-                  )
-                : navigate(
-                    STATS_ROLES.includes(role)
-                      ? '/admin'
-                      : '/my/repos'
-                  )
-            }
-          >
-            <span>03</span>
-            <strong>
-              {role === 'PUBLIC'
-                ? 'GitHub App 설치'
-                : '내 대시보드'}
-            </strong>
-            <small>
-              {role === 'PUBLIC'
-                ? '팀 저장소에 설치하기 ↗'
-                : '플랫폼 이용하기'}
-            </small>
-          </button>
-        </div>
-
-        {renderPublicTeams()}
+        <section className="home-section home-facts">
+          <div>
+            <h2>모으는 정보</h2>
+            <ul>
+              <li>커밋 메시지 첫 줄과 시각</li>
+              <li>PR·이슈의 제목, 상태, 시각</li>
+              <li>PR 리뷰의 상태와 시각</li>
+              <li>작성자의 GitHub 로그인 ID</li>
+            </ul>
+          </div>
+          <div>
+            <h2>모으지 않는 정보</h2>
+            <ul>
+              <li>코드와 변경 내역(diff)</li>
+              <li>PR·이슈·리뷰 본문</li>
+              <li>작성자 이메일 (GitHub 원본 이벤트에만 있고 90일 뒤 삭제)</li>
+            </ul>
+          </div>
+          <p>
+            App 권한은 코드·이슈·PR 읽기 전용이라 저장소를 바꾸지 않습니다.
+          </p>
+        </section>
       </>
     )
   }
@@ -1627,8 +1350,9 @@ export default function App() {
         <h1>GitHub App 설치 가이드</h1>
         <p>
           팀 저장소에 GitHub App을 설치하면 활동이
-          자동으로 수집됩니다. 이 사이트에 따로
-          로그인하거나 가입할 필요는 없습니다.
+          자동으로 수집됩니다. 설치는 팀에서 한 명(저장소
+          주인)만 하면 되고, 이 사이트에 따로 로그인하거나
+          가입할 필요는 없습니다.
         </p>
         <a
           href={APP_PAGE_URL}
@@ -1672,374 +1396,6 @@ export default function App() {
     )
   }
 
-  function renderStudent() {
-    return (
-      <>
-        <h1 className="page-title">
-          내 팀 현황
-        </h1>
-
-        <div className="metric-grid">
-          <Metric
-            title="내 팀"
-            value={myTeams.length}
-          />
-          <Metric
-            title="내 프로젝트"
-            value={projects.length}
-          />
-          <Metric
-            title="설치된 GitHub App"
-            value={installations.length}
-          />
-        </div>
-
-        <Panel
-          title="내 팀과 프로젝트"
-          action={
-            <button
-              className="primary-button"
-              onClick={() =>
-                navigate('/student/register')
-              }
-            >
-              저장소 등록
-            </button>
-          }
-        >
-          {myTeams.map((team) => (
-            <div className="list-row" key={team.id}>
-              <div>
-                <strong>{team.name}</strong>
-                <small>
-                  {labelOf(TEAM_STATUS, team.status)} · {labelOf(TEAM_ROLE, team.my_role)}
-                </small>
-              </div>
-
-              <button
-                className="secondary-button"
-                onClick={() =>
-                  navigate(`/teams/${team.id}`)
-                }
-              >
-                팀 상세
-              </button>
-            </div>
-          ))}
-
-          {projects.map((project) => (
-            <div className="list-row" key={project.id}>
-              <div>
-                <strong>
-                  {project.title || project.name}
-                </strong>
-                <small>{project.team_name}</small>
-              </div>
-
-              <button
-                className="secondary-button"
-                onClick={() =>
-                  navigate(
-                    `/projects/${project.id}`
-                  )
-                }
-              >
-                활동 보기
-              </button>
-            </div>
-          ))}
-
-          {myTeams.length === 0 && (
-            <Empty>
-              소속 팀이 없습니다. 저장소 등록에서 팀을 만들어 주세요.
-            </Empty>
-          )}
-        </Panel>
-      </>
-    )
-  }
-
-  function renderRegister() {
-    return (
-      <>
-        <h1 className="page-title">
-          저장소 등록
-        </h1>
-
-        <Panel
-          title="1. 팀 만들기"
-          description="관리자가 승인하면 공개 화면에 나옵니다."
-        >
-          <form
-            className="form-grid"
-            onSubmit={(event) => {
-              event.preventDefault()
-
-              mutate(
-                'POST',
-                '/api/teams',
-                { name: teamName },
-                '팀 생성 요청을 보냈습니다.'
-              )
-            }}
-          >
-            <label>
-              팀 이름
-              <input
-                required
-                value={teamName}
-                onChange={(event) =>
-                  setTeamName(event.target.value)
-                }
-              />
-            </label>
-
-            <button
-              className="primary-button"
-              disabled={busy}
-            >
-              팀 만들기
-            </button>
-          </form>
-        </Panel>
-
-        <Panel title="2. 프로젝트 만들기">
-          <form
-            className="form-grid"
-            onSubmit={(event) => {
-              event.preventDefault()
-
-              mutate(
-                'POST',
-                `/api/teams/${projectForm.teamId}/projects`,
-                {
-                  title: projectForm.title,
-                  program_id: Number(
-                    projectForm.programId
-                  ),
-                },
-                '프로젝트가 등록되었습니다.'
-              )
-            }}
-          >
-            <label>
-              소속 팀
-              <select
-                required
-                value={projectForm.teamId}
-                onChange={(event) =>
-                  setProjectForm({
-                    ...projectForm,
-                    teamId: event.target.value,
-                  })
-                }
-              >
-                <option value="">팀 선택</option>
-
-                {myTeams
-                  .filter(
-                    (team) =>
-                      team.my_role === 'LEADER'
-                  )
-                  .map((team) => (
-                    <option
-                      key={team.id}
-                      value={team.id}
-                    >
-                      {team.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
-
-            <label>
-              프로젝트 이름
-              <input
-                required
-                value={projectForm.title}
-                onChange={(event) =>
-                  setProjectForm({
-                    ...projectForm,
-                    title: event.target.value,
-                  })
-                }
-              />
-            </label>
-
-            <label>
-              사업·프로그램
-              <select
-                required
-                value={projectForm.programId}
-                onChange={(event) =>
-                  setProjectForm({
-                    ...projectForm,
-                    programId: event.target.value,
-                  })
-                }
-              >
-                <option value="">프로그램 선택</option>
-
-                {programs.map((program) => (
-                  <option
-                    key={program.id}
-                    value={program.id}
-                  >
-                    {program.year} ·
-                    {program.business} /
-                    {program.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <button
-              className="primary-button"
-              disabled={busy}
-            >
-              프로젝트 만들기
-            </button>
-          </form>
-        </Panel>
-
-        <Panel title="3. GitHub App 설치">
-          <div className="button-group">
-            <a
-              className="primary-button"
-              href={INSTALL_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              GitHub App 설치 ↗
-            </a>
-
-            <button
-              className="secondary-button"
-              onClick={() =>
-                navigate('/guide/install')
-              }
-            >
-              설치 가이드
-            </button>
-          </div>
-        </Panel>
-
-        <Panel
-          title="4. 저장소 선택"
-        >
-          <div className="form-grid">
-            <label>
-              프로젝트 선택
-              <select
-                value={selectedProject}
-                onChange={(event) =>
-                  setSelectedProject(event.target.value)
-                }
-              >
-                <option value="">프로젝트 선택</option>
-
-                {projects.map((project) => (
-                  <option
-                    key={project.id}
-                    value={project.id}
-                  >
-                    {project.team_name} /
-                    {project.title || project.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label>
-              설치 계정
-              <select
-                value={selectedInstallation}
-                onChange={(event) =>
-                  setSelectedInstallation(
-                    event.target.value
-                  )
-                }
-              >
-                <option value="">설치 계정 선택</option>
-
-                {installations.map((item) => (
-                  <option
-                    key={item.installation_id}
-                    value={item.installation_id}
-                  >
-                    {item.account_login} · {labelOf(INSTALL_STATUS, item.status)}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() =>
-                refreshInstallations().catch(
-                  (err) => setError(err.message)
-                )
-              }
-            >
-              설치 목록 새로고침
-            </button>
-          </div>
-
-          {installRepos.map((repo) => (
-            <div
-              className="list-row"
-              key={repo.repo_id}
-            >
-              <div>
-                <strong>{repo.full_name}</strong>
-                <small>
-                  {repo.is_private
-                    ? '비공개'
-                    : '공개'}
-                  {' · '}
-                  {repo.registrable
-                    ? '등록 가능'
-                    : '등록 불가'}
-                </small>
-              </div>
-
-              <button
-                className="primary-button"
-                disabled={
-                  busy ||
-                  !repo.registrable ||
-                  !isLeader ||
-                  !selectedProject
-                }
-                onClick={() =>
-                  mutate(
-                    'POST',
-                    `/api/projects/${selectedProject}/repos`,
-                    {
-                      installation_id:
-                        Number(selectedInstallation),
-                      repo_id: repo.repo_id,
-                    },
-                    '저장소가 등록되었습니다.'
-                  )
-                }
-              >
-                등록
-              </button>
-            </div>
-          ))}
-
-          {installRepos.length === 0 && (
-            <Empty>
-              설치 계정을 선택하면 저장소가 표시됩니다.
-            </Empty>
-          )}
-        </Panel>
-      </>
-    )
-  }
-
   function renderInstallDone() {
     if (SETUP_ACTION === 'request') {
       return (
@@ -2071,11 +1427,11 @@ export default function App() {
 
         <Panel title="설치가 완료되었습니다.">
           <p>
-            선택한 저장소의 커밋·PR·이슈 활동이 자동으로 수집됩니다.
-            별도로 할 일은 없습니다.
+            선택한 저장소의 커밋·PR·이슈·리뷰 활동이 자동으로 수집됩니다.
+            설치 전의 기록도 함께 가져옵니다. 별도로 할 일은 없습니다.
           </p>
           <p>
-            저장소를 추가하거나 빼려면 GitHub의 Settings →
+            프로젝트가 끝날 때까지 App을 지우지 마세요. 저장소를 추가하거나 빼려면 GitHub의 Settings →
             Applications(조직은 조직 Settings → GitHub Apps)에서
             student-github-dashboard의 Configure를 누릅니다.
           </p>
@@ -2085,276 +1441,6 @@ export default function App() {
           >
             홈으로
           </button>
-        </Panel>
-      </>
-    )
-  }
-
-  function renderInstallComplete() {
-    return (
-      <>
-        <h1 className="page-title">
-          GitHub App 설치 확인
-        </h1>
-
-        <Panel
-          title="내 설치 목록"
-          action={
-            <button
-              className="secondary-button"
-              onClick={() =>
-                refreshInstallations().catch(
-                  (err) => setError(err.message)
-                )
-              }
-            >
-              새로고침
-            </button>
-          }
-        >
-          {installations.map((item) => (
-            <div
-              className="list-row"
-              key={item.installation_id}
-            >
-              <div>
-                <strong>
-                  {item.account_login}
-                </strong>
-                <small>
-                  {labelOf(ACCOUNT_TYPE, item.account_type)} ·{' '}
-                  {labelOf(REPO_SELECTION, item.repo_selection)}
-                </small>
-              </div>
-
-              <span className="status-tag">
-                {labelOf(INSTALL_STATUS, item.status)}
-              </span>
-            </div>
-          ))}
-
-          {installations.length === 0 && (
-            <Empty>확인된 설치가 없습니다.</Empty>
-          )}
-
-          <button
-            className="primary-button"
-            onClick={() =>
-              navigate('/student/register')
-            }
-          >
-            저장소 등록으로
-          </button>
-        </Panel>
-      </>
-    )
-  }
-
-  function renderTeamDetail() {
-    const teamId = path.split('/')[2]
-
-    const team = teams.find(
-      (item) => String(item.id) === teamId
-    )
-
-    return (
-      <>
-        <h1 className="page-title">
-          {team?.name || '팀 상세'}
-        </h1>
-
-        <Panel title="팀 구성원">
-          {(team?.members || []).map(
-            (member, index) => (
-              <div className="list-row" key={index}>
-                <strong>
-                  {member.name ||
-                    member.login ||
-                    '구성원'}
-                </strong>
-              </div>
-            )
-          )}
-
-          {!team?.members?.length && (
-            <Empty>구성원 정보가 없습니다.</Empty>
-          )}
-        </Panel>
-
-        <Panel title="팀 프로젝트">
-          {(team?.projects || []).map((project) => (
-            <div
-              className="list-row"
-              key={project.id}
-            >
-              <strong>
-                {project.title || project.name}
-              </strong>
-
-              <button
-                className="secondary-button"
-                onClick={() =>
-                  navigate(`/projects/${project.id}`)
-                }
-              >
-                활동 보기
-              </button>
-            </div>
-          ))}
-        </Panel>
-      </>
-    )
-  }
-
-  function renderProjectDetail() {
-    const projectId = path.split('/')[2]
-
-    const project = projects.find(
-      (item) =>
-        String(item.id) === projectId
-    )
-
-    const totals = stats?.totals || {}
-
-    return (
-      <>
-        <h1 className="page-title">
-          {project?.title ||
-            project?.name ||
-            '프로젝트 활동'}
-        </h1>
-
-        <div className="form-grid">
-          <label>
-            시작일
-            <input
-              type="date"
-              value={dateRange.from}
-              onChange={(event) =>
-                setDateRange({
-                  ...dateRange,
-                  from: event.target.value,
-                })
-              }
-            />
-          </label>
-
-          <label>
-            종료일
-            <input
-              type="date"
-              value={dateRange.to}
-              onChange={(event) =>
-                setDateRange({
-                  ...dateRange,
-                  to: event.target.value,
-                })
-              }
-            />
-          </label>
-        </div>
-
-        <div className="metric-grid">
-          <Metric
-            title="Commit"
-            value={totals.commits}
-          />
-          <Metric
-            title="PR"
-            value={totals.prs}
-          />
-          <Metric
-            title="Issue"
-            value={totals.issues}
-          />
-        </div>
-
-        <Panel title="주간 활동 추이">
-          <DataTable
-            headers={[
-              '주 시작일',
-              'Commit',
-              'PR',
-              'Issue',
-            ]}
-            rows={(stats?.weekly || []).map(
-              (week) => [
-                week.week_start,
-                numberOf(week, 'commits'),
-                numberOf(week, 'prs'),
-                numberOf(week, 'issues'),
-              ]
-            )}
-          />
-        </Panel>
-
-        <Panel title="구성원별 활동">
-          <DataTable
-            headers={[
-              '구성원',
-              'Commit',
-              'PR',
-              'Issue',
-            ]}
-            rows={(stats?.by_actor || []).map(
-              (actor) => [
-                actor.actor_login,
-                numberOf(actor, 'commits'),
-                numberOf(actor, 'prs'),
-                numberOf(actor, 'issues'),
-              ]
-            )}
-          />
-        </Panel>
-
-        <Panel title="저장소별 활동">
-          <DataTable
-            headers={[
-              '저장소',
-              'Commit',
-              'PR',
-              'Issue',
-            ]}
-            rows={(stats?.by_repo || []).map(
-              (repo) => [
-                repo.full_name || repo.name,
-                numberOf(repo, 'commits'),
-                numberOf(repo, 'prs'),
-                numberOf(repo, 'issues'),
-              ]
-            )}
-          />
-        </Panel>
-
-        <Panel title="최근 활동">
-          {activities.map((activity, index) => (
-            <div className="list-row" key={index}>
-              <div>
-                <strong>
-                  {activity.title}
-                </strong>
-                <small>
-                  {labelOf(ACTIVITY_KIND, activity.kind)} · {activity.actor_login}
-                </small>
-              </div>
-
-              {safeLink(activity.url).startsWith(
-                'https://github.com/'
-              ) && (
-                <a
-                  href={activity.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  보기 ↗
-                </a>
-              )}
-            </div>
-          ))}
-
-          {activities.length === 0 && (
-            <Empty>활동 데이터가 없습니다.</Empty>
-          )}
         </Panel>
       </>
     )
@@ -2477,37 +1563,13 @@ export default function App() {
               </select>
             </label>
 
-            <label>
-              팀
-              <select
-                value={filters.team_id}
-                onChange={(event) =>
-                  setFilters({
-                    ...filters,
-                    team_id:
-                      event.target.value,
-                  })
-                }
-              >
-                <option value="">전체</option>
-
-                {adminTeams.map((team) => (
-                  <option
-                    key={team.id}
-                    value={team.id}
-                  >
-                    {team.name}
-                  </option>
-                ))}
-              </select>
-            </label>
           </div>
 
           <DataTable
             headers={[
               '저장소',
               '프로그램',
-              '팀(설치 계정)',
+              '설치 계정',
               '상태',
               'Commit',
               'PR',
@@ -2537,7 +1599,7 @@ export default function App() {
                 {repo.full_name || repo.name || '-'}
               </button>,
               repo.program_name || '-',
-              repo.team_name || repo.account_login || '-',
+              repo.account_login || '-',
               labelOf(REPO_STATUS, repo.status),
               numberOf(repo, 'commits'),
               numberOf(repo, 'prs'),
@@ -2859,367 +1921,6 @@ export default function App() {
 
           {adminPrograms.length === 0 && (
             <Empty>등록된 프로그램이 없습니다.</Empty>
-          )}
-        </Panel>
-      </>
-    )
-  }
-
-  function renderApprovals() {
-    return (
-      <>
-        <h1 className="page-title">팀 승인</h1>
-
-        <Panel
-          title="팀 승인·반려"
-          description="승인한 팀은 공개 화면에 나옵니다."
-        >
-          {adminTeams.map((team) => (
-            <div
-              className="list-row"
-              key={team.id}
-            >
-              <div>
-                <strong>{team.name}</strong>
-                <small>
-                  상태: {labelOf(TEAM_STATUS, team.status)}
-                </small>
-              </div>
-
-              <div className="button-group">
-                <button
-                  className="secondary-button"
-                  disabled={busy}
-                  onClick={() =>
-                    mutate(
-                      'PATCH',
-                      `/api/admin/teams/${team.id}`,
-                      { status: 'APPROVED' },
-                      '팀을 승인했습니다.'
-                    )
-                  }
-                >
-                  승인
-                </button>
-
-                <button
-                  className="danger-button"
-                  disabled={busy}
-                  onClick={() =>
-                    mutate(
-                      'PATCH',
-                      `/api/admin/teams/${team.id}`,
-                      { status: 'REJECTED' },
-                      '팀을 반려했습니다.'
-                    )
-                  }
-                >
-                  반려
-                </button>
-              </div>
-            </div>
-          ))}
-
-          {adminTeams.length === 0 && (
-            <Empty>
-              준비 중인 기능입니다.
-            </Empty>
-          )}
-        </Panel>
-      </>
-    )
-  }
-
-  function renderBanners() {
-    const editing = bannerForm.id !== null
-
-    function save(event) {
-      event.preventDefault()
-
-      if (!safeLink(bannerForm.link_url)) {
-        setError(
-          '링크는 / 또는 https://로 시작해야 합니다.'
-        )
-        return
-      }
-
-      if (
-        bannerForm.starts_on &&
-        bannerForm.ends_on &&
-        bannerForm.starts_on > bannerForm.ends_on
-      ) {
-        setError('배너 노출 기간이 올바르지 않습니다.')
-        return
-      }
-
-      mutate(
-        editing ? 'PATCH' : 'POST',
-        editing
-          ? `/api/admin/banners/${bannerForm.id}`
-          : '/api/admin/banners',
-        {
-          title: bannerForm.title,
-          body: bannerForm.body,
-          image: bannerForm.image,
-          link_url: bannerForm.link_url,
-          program_id: bannerForm.program_id
-            ? Number(bannerForm.program_id)
-            : null,
-          sort_order: Number(bannerForm.sort_order),
-          starts_on: bannerForm.starts_on || null,
-          ends_on: bannerForm.ends_on || null,
-          is_active: bannerForm.is_active,
-        },
-        '배너를 저장했습니다.'
-      )
-    }
-
-    function change(key, value) {
-      setBannerForm({
-        ...bannerForm,
-        [key]: value,
-      })
-    }
-
-    return (
-      <>
-        <h1 className="page-title">배너 관리</h1>
-
-        <Panel title={editing ? '배너 수정' : '배너 추가'}>
-          <form
-            className="form-grid"
-            onSubmit={save}
-          >
-            <label>
-              제목
-              <input
-                required
-                value={bannerForm.title}
-                onChange={(event) =>
-                  change('title', event.target.value)
-                }
-              />
-            </label>
-
-            <label>
-              설명
-              <input
-                value={bannerForm.body}
-                onChange={(event) =>
-                  change('body', event.target.value)
-                }
-              />
-            </label>
-
-            <label>
-              이미지
-              <select
-                value={bannerForm.image}
-                onChange={(event) =>
-                  change('image', event.target.value)
-                }
-              >
-                <option value="">기본 배경</option>
-
-                {BANNER_FILES.map((file) => (
-                  <option
-                    key={file}
-                    value={file}
-                  >
-                    {file}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label>
-              링크
-              <input
-                required
-                value={bannerForm.link_url}
-                onChange={(event) =>
-                  change('link_url', event.target.value)
-                }
-              />
-            </label>
-
-            <label>
-              노출 순서
-              <input
-                type="number"
-                min="0"
-                value={bannerForm.sort_order}
-                onChange={(event) =>
-                  change(
-                    'sort_order',
-                    event.target.value
-                  )
-                }
-              />
-            </label>
-
-            <label>
-              노출 시작일
-              <input
-                type="date"
-                value={bannerForm.starts_on}
-                onChange={(event) =>
-                  change(
-                    'starts_on',
-                    event.target.value
-                  )
-                }
-              />
-            </label>
-
-            <label>
-              노출 종료일
-              <input
-                type="date"
-                value={bannerForm.ends_on}
-                onChange={(event) =>
-                  change(
-                    'ends_on',
-                    event.target.value
-                  )
-                }
-              />
-            </label>
-
-            <label className="checkbox-field">
-              <input
-                type="checkbox"
-                checked={bannerForm.is_active}
-                onChange={(event) =>
-                  change(
-                    'is_active',
-                    event.target.checked
-                  )
-                }
-              />
-              배너 켜기
-            </label>
-
-            <div className="button-group">
-              <button
-                className="primary-button"
-                disabled={busy}
-              >
-                저장
-              </button>
-
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() =>
-                  setBannerForm({
-                    ...EMPTY_BANNER,
-                  })
-                }
-              >
-                새 배너
-              </button>
-            </div>
-          </form>
-
-          <div
-            className="banner-preview"
-            style={
-              safeBanner(bannerForm.image)
-                ? {
-                    backgroundImage:
-                      `linear-gradient(90deg,` +
-                      `rgba(15,41,83,.85),` +
-                      `rgba(15,41,83,.25)),` +
-                      `url("${safeBanner(
-                        bannerForm.image
-                      )}")`,
-                  }
-                : undefined
-            }
-          >
-            <h2>
-              {bannerForm.title ||
-                '배너 미리보기'}
-            </h2>
-            <p>{bannerForm.body}</p>
-          </div>
-        </Panel>
-
-        <Panel title="등록된 배너">
-          {adminBanners.map((banner) => (
-            <div
-              className="list-row"
-              key={banner.id}
-            >
-              <div>
-                <strong>{banner.title}</strong>
-                <small>
-                  순서 {banner.sort_order}
-                  {' · '}
-                  {banner.is_active
-                    ? '켜짐'
-                    : '꺼짐'}
-                </small>
-              </div>
-
-              <div className="button-group">
-                <button
-                  className="secondary-button"
-                  onClick={() =>
-                    setBannerForm({
-                      ...EMPTY_BANNER,
-                      ...banner,
-                    })
-                  }
-                >
-                  수정
-                </button>
-
-                <button
-                  className="secondary-button"
-                  disabled={busy}
-                  onClick={() =>
-                    mutate(
-                      'PATCH',
-                      `/api/admin/banners/${banner.id}`,
-                      {
-                        is_active:
-                          !banner.is_active,
-                      },
-                      '노출 상태를 변경했습니다.'
-                    )
-                  }
-                >
-                  켜기/끄기
-                </button>
-
-                <button
-                  className="danger-button"
-                  disabled={busy}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        '배너를 삭제하시겠습니까?'
-                      )
-                    ) {
-                      mutate(
-                        'DELETE',
-                        `/api/admin/banners/${banner.id}`,
-                        undefined,
-                        '배너를 삭제했습니다.'
-                      )
-                    }
-                  }}
-                >
-                  삭제
-                </button>
-              </div>
-            </div>
-          ))}
-
-          {adminBanners.length === 0 && (
-            <Empty>준비 중인 기능입니다.</Empty>
           )}
         </Panel>
       </>
@@ -4556,15 +3257,13 @@ export default function App() {
     }
 
     if (path === '/teams/public') {
-      return renderPublicTeams()
+      return PUBLIC_TEAMS_ENABLED ? renderPublicTeams() : renderNotFound()
     }
 
-    const adminOnly = path.startsWith('/admin')
+    // GitHub이 설치 직후 돌려보내는 Setup URL (로그인과 관계없이 같은 안내)
+    if (path === '/install/complete') return renderInstallDone()
 
-    const studentOnly =
-      path.startsWith('/student') ||
-      /^\/teams\/\d+$/.test(path) ||
-      /^\/projects\/\d+$/.test(path)
+    const adminOnly = path.startsWith('/admin')
 
     const allowed = (ADMIN_PAGE_ROLES[path] || MANAGER_ROLES).includes(role)
 
@@ -4579,36 +3278,6 @@ export default function App() {
       )
     }
 
-    if (studentOnly && role !== 'STUDENT') {
-      return role === 'PUBLIC' ? (
-        renderNotFound()
-      ) : (
-        <Panel title="권한 없음">
-          학생 계정으로 로그인해야 이용할 수 있습니다.
-        </Panel>
-      )
-    }
-
-    if (path === '/student') return renderStudent()
-
-    if (path === '/student/register') {
-      return renderRegister()
-    }
-
-    if (path === '/install/complete') {
-      return role === 'STUDENT' && installations.length > 0
-        ? renderInstallComplete()
-        : renderInstallDone()
-    }
-
-    if (/^\/teams\/\d+$/.test(path)) {
-      return renderTeamDetail()
-    }
-
-    if (/^\/projects\/\d+$/.test(path)) {
-      return renderProjectDetail()
-    }
-
     if (path === '/admin') return renderAdminHome()
 
     if (path === '/admin/users') return renderAdminUsers()
@@ -4617,14 +3286,6 @@ export default function App() {
 
     if (path === '/admin/programs') {
       return renderPrograms()
-    }
-
-    if (path === '/admin/approvals') {
-      return renderApprovals()
-    }
-
-    if (path === '/admin/banners') {
-      return renderBanners()
     }
 
     if (path === '/admin/audit') {
@@ -4654,7 +3315,9 @@ export default function App() {
           </button>
 
           <nav className="navigation">
-            {(MENUS[role] || MENUS.PUBLIC).map(([url, label]) => (
+            {(MENUS[role] || MENUS.PUBLIC)
+              .filter(([url]) => PUBLIC_TEAMS_ENABLED || url !== '/teams/public')
+              .map(([url, label]) => (
               <button
                 key={url}
                 className={

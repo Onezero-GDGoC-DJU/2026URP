@@ -251,7 +251,7 @@ reconcile_runs(id, trigger ['SCHEDULE','MANUAL'], requested_by NULL, requested_a
 - 리뷰(REVIEW, 11/9): `pull_request_review`의 submitted·edited·dismissed와 REST `/pulls/{번호}/reviews`에서 읽고 두 경로의 결과는 같다. 작성자는 review.user, 제목은 NULL, 상태는 소문자(approved/changes\_requested/commented/dismissed), `occurred_at`은 제출 시각, `parent_ref`는 PR 번호. PENDING 리뷰와 리뷰 본문은 저장하지 않는다.
 - `merged_at`(11/9): PR 병합 시각. `pull_request.merged_at`과 REST `/pulls`에서 읽고, 값이 없는 이벤트는 저장된 값을 지우지 않는다.
 - reconcile(11/10, D-4): worker가 6시간마다(`RECONCILE_HOURS`), 또는 관리자 요청(`POST /api/admin/reconcile`)으로 LINKED 저장소의 최근 7일(`RECONCILE_DAYS`, 마지막 실행이 더 오래됐으면 그때부터, 최대 30일)에 바뀐 PR·이슈, 그 PR들의 리뷰, 그 기간 커밋을 GitHub API로 읽어 같은 upsert 규칙으로 저장한다. 큐, S3 원본, `processed_deliveries`는 쓰지 않는다. 실행 기록은 `reconcile_runs`이고 열린 실행은 한 번에 하나다.
-- repo는 이름이 아니라 숫자 `repo_id`로 식별하며, repo 하나는 프로젝트 하나에만 연결된다.
+- repo는 이름이 아니라 숫자 `repo_id`로 식별한다. 사업·프로그램은 `repos.program_id`로 저장소에 바로 지정한다. `teams`, `team_members`, `projects`는 쓰지 않는다 (11/11, [결정 0003](../decisions/0003-programs-instead-of-teams.md)).
 - `title`은 커밋 메시지 첫 줄만 저장한다. 이메일과 diff는 저장하지 않는다.
 - 설치가 삭제(REMOVED)되면 해당 repo의 수집을 중단하고, 데이터 삭제는 보관 정책(9장)에 따른다.
 
@@ -268,6 +268,8 @@ reconcile_runs(id, trigger ['SCHEDULE','MANUAL'], requested_by NULL, requested_a
 ## 8. API 목록과 권한
 
 **11/5 필수는 운영 API 2개와 임시 설치 조회 1개이고, 나머지는 P0/P1에서 구현한다.** 모든 경로는 CloudFront의 `/api/*`, `/auth/*` 아래에 있다.
+
+> 11/11: 팀·프로젝트·초대 API(아래 표의 `/api/teams*`, `/api/installations/mine`, `/api/installations/{id}/repos`, `/api/projects/*`, `/api/invites/*`, `PATCH /api/admin/teams/{id}`)는 만들지 않는다. 팀은 App 설치만 하고, 저장소를 사업·프로그램에 바로 지정한다. 실제 API는 [openapi.yaml](../contracts/openapi.yaml)이 기준이다 ([결정 0003](../decisions/0003-programs-instead-of-teams.md)).
 
 | 단계 | 엔드포인트 | 권한 |
 | --- | --- | --- |
@@ -366,9 +368,9 @@ docs/{contracts,runbook,decisions}/
 | T6 | 워커 중지 상태에서 push 3회 | GitHub 응답 2xx 유지, 큐에 3건 대기, 재기동 후 5분 안에 3건 저장 | P0 |
 | T7 | 잘못된 서명으로 POST | 401, S3와 SQS에 0건 | M1 |
 | T8 | 공개 JSON 생성 | 스키마 검증 통과, private repo 이름/로그인/이메일 문자열 0건 | P1 |
-| T9 | 다른 사람의 `installation_id`로 repo 등록 | 403, repos에 저장되지 않음 | P0 |
+| T9 | 다른 사람의 `installation_id`로 repo 등록 → (11/11, 결정 0003) 내 저장소가 아닌 repo를 프로그램에 지정 | 404, 바뀌지 않음 (`test_owner_mapping_is_limited`) | P0 |
 | T10 | 워커 중지 중 수신 + reconcile 실행 | 누락분 복구, 중복 0건 (`test_t10_reconcile_recovers_events_missed_while_the_worker_was_down`) | P1 |
-| T11 | 학생이 타 팀 프로젝트 조회 | 403 | P0 |
+| T11 | 학생이 타 팀 프로젝트 조회 → (11/11, 결정 0003) 학생이 남의 저장소·관리자 통계 조회 | 내 저장소만 보임, 관리자 API 403 (`test_my_repos_lists_only_accessible_linked_repos`) | P0 |
 | T12 | 당일 Billing 확인 | 과금 0원, Budgets 알림 구성 확인 | 매주 목요일 |
 
 ## 12. 미결정 사항
