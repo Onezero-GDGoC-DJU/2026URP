@@ -22,6 +22,8 @@
   sgd aws show github         GitHub App 설정에 넣을 주소 (Webhook, Callback, Setup)
   sgd aws show webhook-secret GitHub App에 넣을 webhook secret 표시
   sgd aws deploy [--version v0.2.0]   EC2 재배포 (버전을 주면 tfvars 변경 + apply 후 배포)
+  sgd aws pause               EC2와 RDS 끄기 (비용 줄이기. 지우지 않음. 수신과 안내 화면은 계속 동작)
+  sgd aws resume              RDS와 EC2 다시 켜기 (api가 응답할 때까지 확인)
 """
 
 import argparse
@@ -257,6 +259,8 @@ def build_parser():
     s = asub.add_parser("secret"); s.add_argument("name"); s.add_argument("file", nargs="?")
     s = asub.add_parser("show"); s.add_argument("name")
     s = asub.add_parser("deploy"); s.add_argument("--version"); s.add_argument("--yes", action="store_true")
+    s = asub.add_parser("pause"); s.add_argument("--yes", action="store_true")
+    asub.add_parser("resume")
     return p
 
 
@@ -324,6 +328,10 @@ def main(argv=None):
                 aws.show_secret(args.name)
             elif args.aws_cmd == "deploy":
                 aws.deploy(args.version, args.yes)
+            elif args.aws_cmd == "pause":
+                aws.pause(args.yes)
+            elif args.aws_cmd == "resume":
+                aws.resume()
     except Abort as e:
         fail(str(e))
         return 1

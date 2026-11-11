@@ -34,7 +34,7 @@ export function safeLink(value) {
 
 export async function api(
   path,
-  { method = 'GET', body, csrf = '', anonymous = false } = {}
+  { method = 'GET', body, csrf = '', anonymous = false, timeout = 0 } = {}
 ) {
   const requestMethod = method.toUpperCase()
 
@@ -54,10 +54,17 @@ export async function api(
 
   let response
 
+  // timeout(ms): 서버를 꺼 둔 동안에는 CloudFront가 30초 뒤에야 504를 준다. 그 전에 끊는다
+  const controller = timeout > 0 ? new AbortController() : null
+  const timer = controller
+    ? setTimeout(() => controller.abort(), timeout)
+    : null
+
   try {
     response = await fetch(`${API_BASE}${path}`, {
       method: requestMethod,
       credentials: 'same-origin',
+      signal: controller?.signal,
       headers: {
         ...(body !== undefined
           ? { 'Content-Type': 'application/json' }
@@ -74,6 +81,8 @@ export async function api(
     throw new Error(
       '서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.'
     )
+  } finally {
+    if (timer) clearTimeout(timer)
   }
 
   const data = await response.json().catch(() => ({}))

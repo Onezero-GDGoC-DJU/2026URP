@@ -355,7 +355,12 @@ def status():
         db = _session().client("rds").describe_db_instances(DBInstanceIdentifier=config.PREFIX)["DBInstances"][0]
         (ok if db["DBInstanceStatus"] == "available" else warn)(f"RDS: {db['DBInstanceClass']} {db['DBInstanceStatus']}")
     except ClientError:
+        db = None
         warn("RDS: 없음 (data 모듈 apply 전)")
+    if (inst and inst["State"]["Name"] == "stopped") or (db and db["DBInstanceStatus"] == "stopped"):
+        info("일시 중지 상태 → 다시 켜려면 'sgd aws resume'")
+        if db and db.get("AutomaticRestartTime"):
+            warn(f"RDS는 {_kst(db['AutomaticRestartTime'])}에 AWS가 자동으로 다시 켠다 → 그 뒤 'sgd aws pause'를 다시 실행")
     for short in config.SSM_PARAMS:
         v = read_param(short)
         state = "없음" if v is None else ("미입력" if v == config.PLACEHOLDER else "입력됨")
@@ -414,6 +419,8 @@ def run_on_app(commands, comment, timeout=300):
     """EC2에서 SSM Run Command(AWS-RunShellScript)로 실행하고 표준출력을 돌려준다. 실패하면 Abort.
     SSH 없이 동작한다 (EC2 역할의 SSM 에이전트 권한만 사용)."""
     inst = _app_instance()
+    if inst and inst["State"]["Name"] in ("stopping", "stopped"):
+        raise Abort("EC2가 꺼져 있음 (일시 중지) → 'sgd aws resume'")
     if not inst or inst["State"]["Name"] != "running":
         raise Abort("실행 중인 EC2가 없음 → 'sgd up'(대상 aws)")
     iid = inst["InstanceId"]
@@ -456,3 +463,123 @@ def rds_query(sql):
     encoded = base64.b64encode(sql.encode()).decode()
     out = run_on_app([f"echo {encoded} | base64 -d | {_PSQL}"], comment="sgd rds query", timeout=180)
     return [tuple(line.split("|")) for line in out.splitlines() if line.strip()]
+
+
+# ---------------------------------------------------------------- 일시 중지와 재가동
+#
+# 켜 둔 시간만큼 과금되는 것은 EC2와 RDS뿐이다. 둘을 꺼도 수신(API Gateway → Lambda → S3 원본·SQS)과
+# 화면(S3·CloudFront)은 그대로 동작한다. 지우는 것이 아니라서 데이터와 주소(EIP, RDS 주소)는 그대로다.
+# 끈 동안에도 나오는 값: 퍼블릭 IP 1개, EC2·RDS 디스크.
+
+def _kst(when):
+    from datetime import timedelta, timezone
+
+    return when.astimezone(timezone(timedelta(hours=9))).strftime("%m/%d %H:%M KST")
+
+
+def _db_instance():
+    from botocore.exceptions import ClientError
+
+    try:
+        return _session().client("rds").describe_db_instances(DBInstanceIdentifier=config.PREFIX)["DBInstances"][0]
+    except ClientError:
+        return None
+
+
+def _wait_db(wanted, timeout=1800):
+    """RDS 상태가 wanted 중 하나가 될 때까지 기다린다. 마지막 상태(dict)를 돌려준다."""
+    deadline = time.time() + timeout
+    while True:
+        db = _db_instance()
+        if db is None:
+            raise Abort("RDS가 없음 (data 모듈 apply 전)")
+        if db["DBInstanceStatus"] in wanted:
+            return db
+        if time.time() >= deadline:
+            raise Abort(f"RDS가 {timeout}초 안에 {'/'.join(wanted)} 상태가 되지 않음 (지금 {db['DBInstanceStatus']})")
+        time.sleep(15)
+
+
+def pause(auto_yes=False):
+    """EC2를 끄고 RDS를 끈다. 순서: EC2(worker가 먼저 멈춤) → RDS."""
+    title("AWS 일시 중지 (EC2, RDS 끄기)")
+    identity()
+    inst, db = _app_instance(), _db_instance()
+    if not inst and not db:
+        raise Abort("끌 자원이 없음 (app, data 모듈 apply 전)")
+    info("끄는 것: EC2(api, worker), RDS. 지우지 않으므로 'sgd aws resume'으로 그대로 다시 켠다")
+    info("계속 동작: App 설치와 webhook 수신(원본은 S3에 90일, 큐에 4일), 안내 화면")
+    info("끈 동안에도 나오는 값: 퍼블릭 IP 1개, 디스크")
+    if not auto_yes and not confirm("EC2와 RDS를 끌까요?"):
+        raise Abort("취소")
+
+    if inst and inst["State"]["Name"] in ("pending", "running"):
+        ec2 = _session().client("ec2")
+        ec2.stop_instances(InstanceIds=[inst["InstanceId"]])
+        ec2.get_waiter("instance_stopped").wait(InstanceIds=[inst["InstanceId"]],
+                                                WaiterConfig={"Delay": 10, "MaxAttempts": 60})
+    if inst:
+        ok(f"EC2 {inst['InstanceId']}: stopped")
+
+    if db:
+        db = _wait_db(("available", "stopping", "stopped"))
+        if db["DBInstanceStatus"] == "available":
+            info("RDS 끄는 중 (5~10분)")
+            _session().client("rds").stop_db_instance(DBInstanceIdentifier=config.PREFIX)
+        db = _wait_db(("stopped",))
+        ok("RDS: stopped")
+        if db.get("AutomaticRestartTime"):
+            warn(f"RDS는 {_kst(db['AutomaticRestartTime'])}에 AWS가 자동으로 다시 켠다 (최대 7일). "
+                 f"계속 꺼 두려면 그 뒤 'sgd aws pause'를 다시 실행")
+
+
+def resume():
+    """RDS를 켜고 EC2를 켠다. EC2는 부팅할 때 sgd-deploy.service가 컨테이너를 다시 올린다 (user_data)."""
+    import urllib.error
+    import urllib.request
+
+    from .targets import TargetNotReady, aws_target
+
+    title("AWS 재가동 (RDS, EC2 켜기)")
+    identity()
+    inst, db = _app_instance(), _db_instance()
+    if not inst or not db:
+        raise Abort("EC2 또는 RDS가 없음 → 'sgd up'(대상 aws)")
+
+    db = _wait_db(("available", "starting", "stopped"))
+    if db["DBInstanceStatus"] == "stopped":
+        info("RDS 켜는 중 (5~10분)")
+        _session().client("rds").start_db_instance(DBInstanceIdentifier=config.PREFIX)
+    _wait_db(("available",))
+    ok("RDS: available")
+
+    ec2 = _session().client("ec2")
+    waiting = {"Delay": 10, "MaxAttempts": 60}
+    if inst["State"]["Name"] == "stopping":
+        ec2.get_waiter("instance_stopped").wait(InstanceIds=[inst["InstanceId"]], WaiterConfig=waiting)
+    if inst["State"]["Name"] in ("stopping", "stopped"):
+        ec2.start_instances(InstanceIds=[inst["InstanceId"]])
+    ec2.get_waiter("instance_running").wait(InstanceIds=[inst["InstanceId"]], WaiterConfig=waiting)
+    ok(f"EC2 {inst['InstanceId']}: running")
+
+    try:
+        edge = (aws_target().edge_url or "").rstrip("/")
+    except TargetNotReady:
+        edge = ""
+    if not edge:
+        warn("CloudFront 주소를 찾지 못해 api 확인을 건너뜀 → 'sgd status'")
+        return
+    info("api가 뜰 때까지 기다리는 중 (부팅 뒤 이미지 확인, compose up)")
+    deadline = time.time() + 600
+    while True:
+        try:
+            with urllib.request.urlopen(f"{edge}/api/version", timeout=40) as response:
+                ok(f"api 응답: {response.read(200).decode('utf-8', 'replace').strip()}")
+                break
+        except (urllib.error.URLError, OSError):
+            if time.time() >= deadline:
+                raise Abort("EC2는 켜졌지만 api가 10분 안에 응답하지 않음 → Session Manager에서 'journalctl -u sgd-deploy'")
+            time.sleep(10)
+    info("끈 동안의 이벤트는 큐(4일 보관)에서 worker가 이어서 처리한다")
+    info("4일 넘게 껐다면 관리자 화면의 'GitHub과 다시 맞추기'로 활동을 채우고, "
+         "그동안 새로 설치한 팀은 'sgd app list'와 관리자 화면을 맞춰 본다")
