@@ -1,6 +1,8 @@
 # CloudFront 하나로 웹과 API를 같은 주소에서 제공한다 (명세 4장 경로 규칙).
 #
 #   /api/*, /auth/*   → EC2(Caddy, HTTP 80). 모든 헤더/쿠키/쿼리 전달, 캐시 안 함, X-Origin-Verify 헤더 추가
+#                       EC2가 없으면(app_origin_domain = "") S3 web으로 보낸다. 그 경로에는 파일이 없어 403이 바로 나오고,
+#                       화면은 이것을 '서버가 쉬는 중'으로 본다 (web/src/App.jsx apiDown)
 #   /data/public/*    → S3 web, 캐시 5분
 #   그 외             → S3 web (SPA). 확장자 없는 경로는 /index.html (CloudFront Function)
 #
@@ -9,6 +11,7 @@
 locals {
   s3_origin_id  = "s3-web"
   ec2_origin_id = "ec2-app"
+  app_enabled   = var.app_origin_domain != ""
 
   # AWS 관리형 정책 ID (고정값)
   cache_disabled           = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # Managed-CachingDisabled
@@ -72,19 +75,22 @@ resource "aws_cloudfront_distribution" "this" {
     origin_access_control_id = aws_cloudfront_origin_access_control.web.id
   }
 
-  origin {
-    origin_id   = local.ec2_origin_id
-    domain_name = var.app_origin_domain
-    custom_origin_config {
-      http_port              = 80
-      https_port             = 443
-      origin_protocol_policy = "http-only" # 도메인이 없어 EC2에 인증서를 둘 수 없다. 보완: 보안그룹 + X-Origin-Verify
-      origin_ssl_protocols   = ["TLSv1.2"]
-      origin_read_timeout    = 30
-    }
-    custom_header {
-      name  = "X-Origin-Verify"
-      value = data.aws_ssm_parameter.origin_verify.value
+  dynamic "origin" {
+    for_each = local.app_enabled ? [var.app_origin_domain] : []
+    content {
+      origin_id   = local.ec2_origin_id
+      domain_name = origin.value
+      custom_origin_config {
+        http_port              = 80
+        https_port             = 443
+        origin_protocol_policy = "http-only" # 도메인이 없어 EC2에 인증서를 둘 수 없다. 보완: 보안그룹 + X-Origin-Verify
+        origin_ssl_protocols   = ["TLSv1.2"]
+        origin_read_timeout    = 30
+      }
+      custom_header {
+        name  = "X-Origin-Verify"
+        value = data.aws_ssm_parameter.origin_verify.value
+      }
     }
   }
 
@@ -106,14 +112,15 @@ resource "aws_cloudfront_distribution" "this" {
   dynamic "ordered_cache_behavior" {
     for_each = ["/api/*", "/auth/*"]
     content {
-      path_pattern             = ordered_cache_behavior.value
-      target_origin_id         = local.ec2_origin_id
-      viewer_protocol_policy   = "redirect-to-https"
-      allowed_methods          = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+      path_pattern           = ordered_cache_behavior.value
+      target_origin_id       = local.app_enabled ? local.ec2_origin_id : local.s3_origin_id
+      viewer_protocol_policy = "redirect-to-https"
+      # EC2가 없는 동안에는 읽기 요청만 받는다 (쓰기 요청이 S3까지 가지 않게)
+      allowed_methods          = local.app_enabled ? ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"] : ["GET", "HEAD", "OPTIONS"]
       cached_methods           = ["GET", "HEAD"]
       compress                 = true
       cache_policy_id          = local.cache_disabled
-      origin_request_policy_id = local.origin_request_all
+      origin_request_policy_id = local.app_enabled ? local.origin_request_all : null
     }
   }
 

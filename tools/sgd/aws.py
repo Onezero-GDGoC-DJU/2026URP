@@ -7,6 +7,7 @@ setup 순서: 자격증명 확인 → state 버킷 → tfvars → terraform init
 
 import configparser
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -349,6 +350,8 @@ def status():
     if inst:
         (ok if inst["State"]["Name"] == "running" else warn)(
             f"EC2: {inst['InstanceId']} {inst['InstanceType']} {inst['State']['Name']}")
+    elif is_closed():
+        info("EC2, 퍼블릭 IP, RDS: 없음 (닫힌 상태, collect_enabled = false) → 다시 열려면 'sgd aws open'")
     else:
         warn("EC2: 없음 (app 모듈 apply 전)")
     try:
@@ -356,7 +359,8 @@ def status():
         (ok if db["DBInstanceStatus"] == "available" else warn)(f"RDS: {db['DBInstanceClass']} {db['DBInstanceStatus']}")
     except ClientError:
         db = None
-        warn("RDS: 없음 (data 모듈 apply 전)")
+        if not is_closed():
+            warn("RDS: 없음 (data 모듈 apply 전)")
     if (inst and inst["State"]["Name"] == "stopped") or (db and db["DBInstanceStatus"] == "stopped"):
         info("일시 중지 상태 → 다시 켜려면 'sgd aws resume'")
         if db and db.get("AutomaticRestartTime"):
@@ -421,6 +425,8 @@ def run_on_app(commands, comment, timeout=300):
     inst = _app_instance()
     if inst and inst["State"]["Name"] in ("stopping", "stopped"):
         raise Abort("EC2가 꺼져 있음 (일시 중지) → 'sgd aws resume'")
+    if not inst and is_closed():
+        raise Abort("닫힌 상태라 EC2가 없음 → 'sgd aws open'")
     if not inst or inst["State"]["Name"] != "running":
         raise Abort("실행 중인 EC2가 없음 → 'sgd up'(대상 aws)")
     iid = inst["InstanceId"]
@@ -533,18 +539,40 @@ def pause(auto_yes=False):
                  f"계속 꺼 두려면 그 뒤 'sgd aws pause'를 다시 실행")
 
 
-def resume():
-    """RDS를 켜고 EC2를 켠다. EC2는 부팅할 때 sgd-deploy.service가 컨테이너를 다시 올린다 (user_data)."""
+def _wait_api(timeout):
+    """CloudFront 주소로 api가 응답할 때까지 기다린다. 주소를 못 찾으면 False."""
     import urllib.error
     import urllib.request
 
     from .targets import TargetNotReady, aws_target
 
+    try:
+        edge = (aws_target().edge_url or "").rstrip("/")
+    except TargetNotReady:
+        edge = ""
+    if not edge:
+        warn("CloudFront 주소를 찾지 못해 api 확인을 건너뜀 → 'sgd status'")
+        return False
+    info("api가 뜰 때까지 기다리는 중 (부팅 뒤 이미지 확인, compose up)")
+    deadline = time.time() + timeout
+    while True:
+        try:
+            with urllib.request.urlopen(f"{edge}/api/version", timeout=40) as response:
+                ok(f"api 응답: {response.read(200).decode('utf-8', 'replace').strip()}")
+                return True
+        except (urllib.error.URLError, OSError):
+            if time.time() >= deadline:
+                raise Abort(f"api가 {timeout // 60}분 안에 응답하지 않음 → Session Manager에서 'journalctl -u sgd-deploy'")
+            time.sleep(10)
+
+
+def resume():
+    """RDS를 켜고 EC2를 켠다. EC2는 부팅할 때 sgd-deploy.service가 컨테이너를 다시 올린다 (user_data)."""
     title("AWS 재가동 (RDS, EC2 켜기)")
     identity()
     inst, db = _app_instance(), _db_instance()
     if not inst or not db:
-        raise Abort("EC2 또는 RDS가 없음 → 'sgd up'(대상 aws)")
+        raise Abort("EC2 또는 RDS가 없음 → " + ("'sgd aws open'" if is_closed() else "'sgd up'(대상 aws)"))
 
     db = _wait_db(("available", "starting", "stopped"))
     if db["DBInstanceStatus"] == "stopped":
@@ -562,24 +590,312 @@ def resume():
     ec2.get_waiter("instance_running").wait(InstanceIds=[inst["InstanceId"]], WaiterConfig=waiting)
     ok(f"EC2 {inst['InstanceId']}: running")
 
-    try:
-        edge = (aws_target().edge_url or "").rstrip("/")
-    except TargetNotReady:
-        edge = ""
-    if not edge:
-        warn("CloudFront 주소를 찾지 못해 api 확인을 건너뜀 → 'sgd status'")
+    if not _wait_api(600):
         return
-    info("api가 뜰 때까지 기다리는 중 (부팅 뒤 이미지 확인, compose up)")
-    deadline = time.time() + 600
-    while True:
-        try:
-            with urllib.request.urlopen(f"{edge}/api/version", timeout=40) as response:
-                ok(f"api 응답: {response.read(200).decode('utf-8', 'replace').strip()}")
-                break
-        except (urllib.error.URLError, OSError):
-            if time.time() >= deadline:
-                raise Abort("EC2는 켜졌지만 api가 10분 안에 응답하지 않음 → Session Manager에서 'journalctl -u sgd-deploy'")
-            time.sleep(10)
     info("끈 동안의 이벤트는 큐(4일 보관)에서 worker가 이어서 처리한다")
     info("4일 넘게 껐다면 관리자 화면의 'GitHub과 다시 맞추기'로 활동을 채우고, "
          "그동안 새로 설치한 팀은 'sgd app list'와 관리자 화면을 맞춰 본다")
+
+
+# ---------------------------------------------------------------- 백업과 복원
+#
+# RDS는 VPC 안에 있어 PC에서 바로 접속할 수 없다. EC2에서 pg_dump를 뜨고, 원본 버킷의 backup/에 잠깐 올렸다가
+# PC의 .sgd/backup/으로 내려받은 뒤 버킷에서는 지운다. EC2 역할에는 버킷 쓰기 권한이 없어서 올릴 때는
+# 10분짜리 서명 URL을 쓴다. 덤프에는 가입 정보와 운영자 계정이 들어 있다 (.sgd/는 git에 올라가지 않는다).
+
+BACKUP_DIR = config.STATE_DIR / "backup"
+CHECK_DB = "sgd_restore_check"
+_DUMP_ON_APP = "/tmp/sgd-backup.dump"
+
+# EC2에서 일회용 postgres 컨테이너로 명령을 실행한다 (접속 정보는 _PSQL과 같다. 화면에 출력하지 않는다)
+_PG = (
+    "docker run --rm -i --env-file /opt/sgd/app.env --env-file /opt/sgd/secrets/worker.env postgres:17-alpine "
+    "sh -c 'export PGPASSWORD=\"$DB_PASSWORD\" PGHOST=\"$DB_HOST\" PGPORT=\"$DB_PORT\" PGUSER=\"$DB_USER\" "
+    "PGSSLMODE=require; %s'"
+)
+
+# 표마다 정확한 행 수 (통계값이 아니라 count(*))
+_COUNTS_SQL = (
+    "SELECT table_name || '=' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I', "
+    "table_name), false, true, '')))[1]::text FROM information_schema.tables "
+    "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name"
+)
+
+
+def _counts_command(database):
+    import base64
+
+    encoded = base64.b64encode(_COUNTS_SQL.encode()).decode()
+    return f"echo {encoded} | base64 -d | " + _PG % f'psql -d "{database}" -v ON_ERROR_STOP=1 -X -q -At'
+
+
+def _parse_counts(lines):
+    counts = {}
+    for line in lines:
+        name, sep, value = line.strip().partition("=")
+        if sep and value.isdigit() and name.replace("_", "").isalnum():
+            counts[name] = int(value)
+    return counts
+
+
+def _raw_bucket():
+    from .targets import TargetNotReady, aws_target
+
+    try:
+        return aws_target().raw_bucket
+    except TargetNotReady as e:
+        raise Abort(str(e))
+
+
+def _s3():
+    from botocore.config import Config
+
+    return _session().client("s3", config=Config(signature_version="s3v4"))
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def latest_backup():
+    files = sorted(BACKUP_DIR.glob("db-*.dump")) if BACKUP_DIR.exists() else []
+    return files[-1] if files else None
+
+
+def backup(check=True):
+    """운영 DB 전체를 pg_dump(-Fc)로 떠서 .sgd/backup/에 내려받는다. EC2와 RDS가 켜져 있어야 한다.
+    check=True면 내려받은 파일을 운영 RDS의 임시 DB에 복원해 행 수가 같은지 확인한다."""
+    title("운영 DB 백업")
+    identity()
+    bucket, s3 = _raw_bucket(), _s3()
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    key = f"backup/db-{stamp}.dump"
+    url = s3.generate_presigned_url("put_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=600)
+
+    out = run_on_app([
+        "set -eu",
+        "umask 077",
+        _PG % 'pg_dump -d "$DB_NAME" -Fc --no-owner --no-privileges' + f" > {_DUMP_ON_APP}",
+        f"echo sha256=$(sha256sum {_DUMP_ON_APP} | cut -d' ' -f1)",
+        "echo version=$(grep '^APP_VERSION=' /opt/sgd/app.env | cut -d= -f2)",
+        _counts_command("$DB_NAME"),
+        f"curl -sS -f -o /dev/null -X PUT -T {_DUMP_ON_APP} '{url}'",
+        f"rm -f {_DUMP_ON_APP}",
+    ], comment="sgd aws backup", timeout=900)
+    lines = out.splitlines()
+    facts = dict(line.split("=", 1) for line in lines if line.startswith(("sha256=", "version=")))
+    counts = _parse_counts(line for line in lines if not line.startswith(("sha256=", "version=")))
+    if not facts.get("sha256") or not counts:
+        raise Abort("EC2에서 덤프 결과를 읽지 못함")
+
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    path = BACKUP_DIR / f"db-{stamp}.dump"
+    try:
+        s3.download_file(bucket, key, str(path))
+    finally:
+        s3.delete_object(Bucket=bucket, Key=key)   # 버킷에는 남기지 않는다
+    if _sha256(path) != facts["sha256"]:
+        path.unlink()
+        raise Abort("내려받은 파일이 EC2의 덤프와 다름 (sha256 불일치). 다시 실행하세요")
+
+    note = {"created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "file": path.name,
+            "bytes": path.stat().st_size, "sha256": facts["sha256"], "app_version": facts.get("version", ""),
+            "tables": counts, "restore_checked": False}
+    note_path = path.with_suffix(".json")
+    note_path.write_text(json.dumps(note, ensure_ascii=False, indent=2) + "\n")
+    ok(f"백업: .sgd/backup/{path.name} ({path.stat().st_size:,}바이트, 표 {len(counts)}개, 행 {sum(counts.values()):,}개)")
+    info("이 파일에는 가입 정보와 운영자 계정이 들어 있다. git이나 공유 폴더에 올리지 않는다")
+
+    if check:
+        restore(path, check_only=True)
+    return path
+
+
+def restore(path=None, check_only=False, auto_yes=False):
+    """백업 파일을 운영 RDS에 복원한다.
+    check_only=True: 임시 DB(sgd_restore_check)에 복원해 행 수만 비교하고 지운다. 운영 DB는 건드리지 않는다.
+    check_only=False: api·worker를 멈추고 운영 DB에 덮어쓴 뒤 다시 올린다 (다시 열 때 쓴다)."""
+    path = Path(path) if path else latest_backup()
+    if path and not path.is_absolute():
+        path = config.REPO / path
+    if not path or not path.exists():
+        raise Abort("백업 파일이 없음 → 'sgd aws backup' 또는 'sgd aws restore <파일>'")
+    note_path = path.with_suffix(".json")
+    note = json.loads(note_path.read_text()) if note_path.exists() else {}
+    expected = note.get("tables") or {}
+    if note.get("sha256") and _sha256(path) != note["sha256"]:
+        raise Abort(f"{path.name}이 백업할 때와 다름 (sha256 불일치)")
+
+    title("백업 복원 시험 (임시 DB)" if check_only else "운영 DB 복원")
+    identity()
+    if not check_only:
+        warn(f"운영 DB의 내용을 {path.name}의 내용으로 바꾼다. 지금 DB에만 있는 데이터는 사라진다")
+        if not auto_yes and not confirm("운영 DB에 복원할까요?", strong=True):
+            raise Abort("취소")
+
+    bucket, s3 = _raw_bucket(), _s3()
+    key = f"backup/restore-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}.dump"
+    s3.upload_file(str(path), bucket, key)
+    fetch = [
+        "set -eu",
+        "umask 077",
+        ". /etc/sgd/sgd.conf",
+        f"aws s3 cp 's3://{bucket}/{key}' {_DUMP_ON_APP} --only-show-errors --region \"$AWS_REGION\"",
+    ]
+    if check_only:
+        commands = fetch + [
+            _PG % f"dropdb --if-exists {CHECK_DB} && createdb {CHECK_DB}",
+            "rc=0",
+            _PG % f"pg_restore --no-owner --no-privileges --single-transaction -d {CHECK_DB}" + f" < {_DUMP_ON_APP} || rc=$?",
+            f"[ $rc -ne 0 ] || {{ {_counts_command(CHECK_DB)}; }} || rc=$?",
+            _PG % f"dropdb --if-exists {CHECK_DB}",
+            f"rm -f {_DUMP_ON_APP}",
+            "exit $rc",
+        ]
+    else:
+        compose = "docker compose -p sgd --env-file /opt/sgd/app.env -f /opt/sgd/compose.yml"
+        commands = fetch + [
+            f"{compose} stop api worker",
+            "rc=0",
+            _PG % 'pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction -d "$DB_NAME"'
+            + f" < {_DUMP_ON_APP} || rc=$?",
+            f"[ $rc -ne 0 ] || {{ {_counts_command('$DB_NAME')}; }} || rc=$?",
+            f"{compose} start api worker",
+            f"rm -f {_DUMP_ON_APP}",
+            "exit $rc",
+        ]
+    try:
+        out = run_on_app(commands, comment="sgd aws restore" + (" --check" if check_only else ""), timeout=900)
+    finally:
+        s3.delete_object(Bucket=bucket, Key=key)
+
+    counts = _parse_counts(out.splitlines())
+    if not counts:
+        raise Abort("복원한 DB의 행 수를 읽지 못함")
+    if expected and counts != expected:
+        diff = sorted(name for name in set(counts) | set(expected) if counts.get(name) != expected.get(name))
+        raise Abort(f"복원한 행 수가 백업할 때와 다름: {', '.join(diff)}")
+    ok(f"복원 확인: 표 {len(counts)}개, 행 {sum(counts.values()):,}개"
+       + (" (백업할 때와 같음)" if expected else " (비교할 기록 없음)"))
+    if check_only and note:
+        note["restore_checked"] = True
+        note_path.write_text(json.dumps(note, ensure_ascii=False, indent=2) + "\n")
+    return counts
+
+
+# ---------------------------------------------------------------- 닫기와 다시 열기
+#
+# 끄기(pause)로는 퍼블릭 IP와 디스크 값이 남고 RDS가 7일 뒤 다시 켜진다. 닫기(close)는 EC2, 퍼블릭 IP, RDS를
+# Terraform으로 지운다 (tfvars의 collect_enabled = false). 수신, 화면, 네트워크, 비밀값, CloudFront 주소는 그대로다.
+# DB는 지우기 전에 .sgd/backup/에 내려받고, 다시 열 때(open) 새 RDS에 복원한다.
+
+_COMPOSE = "docker compose -p sgd --env-file /opt/sgd/app.env -f /opt/sgd/compose.yml"
+
+
+def _tfvar(key):
+    path = config.TF_DIR / "terraform.tfvars"
+    text = path.read_text() if path.exists() else ""
+    found = re.search(rf'^[ \t]*{re.escape(key)}[ \t]*=[ \t]*"?([^"\n#]*?)"?[ \t]*(#.*)?$', text, re.M)
+    return found.group(1).strip() if found else None
+
+
+def _set_tfvar(key, value):
+    """value는 HCL 표기 그대로 넣는다 (true, false, "문자열")."""
+    path = config.TF_DIR / "terraform.tfvars"
+    text = path.read_text() if path.exists() else ""
+    line = f"{key} = {value}"
+    if re.search(rf"^[ \t]*{re.escape(key)}[ \t]*=", text, re.M):
+        text = re.sub(rf"^[ \t]*{re.escape(key)}[ \t]*=.*$", line, text, flags=re.M)
+    else:
+        text = text.rstrip("\n") + "\n" + line + "\n"
+    path.write_text(text)
+    ok(f"terraform.tfvars: {line}")
+
+
+def is_closed():
+    return _tfvar("collect_enabled") == "false"
+
+
+def billable_left():
+    """켜 둔 시간이나 용량만큼 과금되는 자원이 남았는지 센다 (이 프로젝트가 만들 수 있는 종류만)."""
+    session = _session()
+    ec2, rds = session.client("ec2"), session.client("rds")
+    instances = [i for r in ec2.describe_instances(Filters=[
+        {"Name": "instance-state-name", "Values": ["pending", "running", "stopping", "stopped"]},
+    ])["Reservations"] for i in r["Instances"]]
+    return {
+        "EC2": len(instances),
+        "퍼블릭 IP(EIP)": len(ec2.describe_addresses()["Addresses"]),
+        "디스크(EBS)": len(ec2.describe_volumes()["Volumes"]),
+        "NAT": len([n for n in ec2.describe_nat_gateways()["NatGateways"] if n["State"] != "deleted"]),
+        "RDS": len(rds.describe_db_instances()["DBInstances"]),
+        "RDS 스냅샷": len(rds.describe_db_snapshots(SnapshotType="manual")["DBSnapshots"]),
+        "RDS 자동 백업": len(rds.describe_db_instance_automated_backups()["DBInstanceAutomatedBackups"]),
+    }
+
+
+def close(auto_yes=False):
+    """EC2, 퍼블릭 IP, RDS를 지운다.
+    순서: 켜기 → api·worker 멈춤 → 백업과 복원 시험 → RDS 삭제 보호 해제(apply) → collect_enabled = false(apply) → 확인."""
+    title("AWS 닫기 (EC2, 퍼블릭 IP, RDS 삭제)")
+    ident = identity()
+    if is_closed() and not _app_instance() and not _db_instance():
+        ok("이미 닫혀 있음")
+        return
+    info("지우기 전에 DB를 .sgd/backup/에 내려받고, 복원이 되는지 시험한다")
+    info("남는 것: 수신(API Gateway, Lambda, S3, SQS), 화면(S3, CloudFront 주소 그대로), 네트워크, 비밀값")
+    info("다시 열기: 'sgd aws open' (새 RDS와 EC2를 만들고 백업을 복원한다. 20분쯤)")
+    if not auto_yes and not confirm("백업한 뒤 EC2, 퍼블릭 IP, RDS를 지울까요?", strong=True):
+        raise Abort("취소")
+
+    resume()                                                    # 백업과 삭제 보호 해제에는 둘 다 켜져 있어야 한다
+    run_on_app([f"{_COMPOSE} stop api worker"], comment="sgd aws close: stop api, worker")
+    ok("api, worker 멈춤 (백업 뒤에 DB가 바뀌지 않게)")
+    path = backup(check=True)                                   # 실패하면 여기서 멈춘다 (아무것도 지우지 않음)
+
+    tf_init(state_bucket_name(ident["Account"]))
+    _set_tfvar("rds_deletion_protection", "false")
+    plan_and_apply(auto_yes)                                    # RDS 삭제 보호만 바뀐다
+    deadline = time.time() + 180
+    while (_db_instance() or {}).get("DeletionProtection"):     # 해제가 반영된 뒤에 지운다
+        if time.time() >= deadline:
+            raise Abort("RDS 삭제 보호가 아직 풀리지 않음 → 잠시 뒤 'sgd aws close'를 다시 실행")
+        time.sleep(10)
+    _set_tfvar("collect_enabled", "false")
+    plan_and_apply(auto_yes)                                    # EC2, EIP, RDS 삭제 + CloudFront 수정
+
+    title("남은 과금 자원")
+    left = billable_left()
+    for name, count in left.items():
+        (ok if count == 0 else warn)(f"{name}: {count}")
+    if any(left.values()):
+        raise Abort("아직 남은 자원이 있음 → 위 목록을 확인하고 'sgd aws close'를 다시 실행")
+    ok(f"닫힘. 백업: .sgd/backup/{path.name} (이 파일을 지우면 복원할 수 없다)")
+    info("webhook 요청 수만큼 API Gateway와 S3 요금이 조금 나온다. 0으로 하려면 GitHub App 설정에서 Webhook의 Active를 끈다")
+
+
+def reopen(auto_yes=False):
+    """EC2, 퍼블릭 IP, RDS를 다시 만들고 가장 최근 백업을 복원한다."""
+    title("AWS 다시 열기 (EC2, 퍼블릭 IP, RDS 생성)")
+    ident = identity()
+    path = latest_backup()
+    if path:
+        info(f"복원할 백업: .sgd/backup/{path.name}")
+    else:
+        warn("백업 파일이 없음 (.sgd/backup/) → 빈 DB로 시작한다")
+    info("EC2, 퍼블릭 IP, RDS를 켜 두면 시간만큼 과금된다")
+    if not auto_yes and not confirm("다시 열까요?"):
+        raise Abort("취소")
+
+    tf_init(state_bucket_name(ident["Account"]))
+    _set_tfvar("collect_enabled", "true")
+    _set_tfvar("rds_deletion_protection", "true")
+    plan_and_apply(auto_yes)                                    # RDS 생성에 10분쯤 걸린다
+    _wait_api(1200)                                             # 새 EC2: Docker 설치, 이미지 받기, DB 마이그레이션
+    if path:
+        restore(path, auto_yes=True)                            # 위에서 이미 확인을 받았다
+    info("다음: GitHub App의 Webhook Active가 꺼져 있으면 켠다 → 'sgd test e2e'(대상 aws) → 관리자 화면 'GitHub과 다시 맞추기'")

@@ -32,6 +32,12 @@ variable "admin_ssh_cidrs" {
   default     = []
 }
 
+variable "collect_enabled" {
+  description = "false면 EC2, 퍼블릭 IP, RDS를 만들지 않는다 (수집을 쉬는 동안 비용 0). 'sgd aws close' / 'sgd aws open'이 바꾼다"
+  type        = bool
+  default     = true
+}
+
 variable "rds_deletion_protection" {
   description = "종료(destroy) 때만 false (13-5)"
   type        = bool

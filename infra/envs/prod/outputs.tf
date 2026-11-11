@@ -40,15 +40,15 @@ output "cloudfront_distribution_id" {
 
 output "app_instance_id" {
   description = "Session Manager 접속: aws ssm start-session --target <이 값>"
-  value       = module.app.instance_id
+  value       = one(module.app[*].instance_id)
 }
 
 output "app_public_ip" {
-  value = module.app.public_ip
+  value = one(module.app[*].public_ip)
 }
 
 output "rds_address" {
-  value = module.data.address
+  value = one(module.data[*].address)
 }
 
 output "ssm_parameter_names" {

@@ -43,6 +43,8 @@ SSM Run Command: EC2에서 sgd-deploy 실행 → 비밀값 다시 읽기 → 이
 | GitHub App 설정값 확인 | `sgd aws show github` |
 | 비밀값 교체 | `sgd aws secret <이름>` → `sgd aws deploy` |
 | 수집을 쉬는 동안 EC2·RDS 끄기 / 다시 켜기 | `sgd aws pause` / `sgd aws resume` (아래 "일시 중지와 재가동") |
+| 오래 쉴 때 EC2·퍼블릭 IP·RDS 지우기 / 다시 만들기 | `sgd aws close` / `sgd aws open` (아래 "닫기와 다시 열기") |
+| 운영 DB를 PC로 백업 | `sgd aws backup` (`.sgd/backup/`, 복원 시험 포함) |
 | 재생성 시험 (T14) | `infra/envs/prod`에서 `terraform apply -replace=module.app.aws_instance.app` (sgd 툴박스 안이나 A의 PC) |
 | 변경 없음 확인 (T13) | `sgd up` → "변경 없음" |
 
@@ -85,7 +87,31 @@ sgd aws resume    # RDS → EC2 순서로 켜고 api가 응답할 때까지 기�
 - 꺼 둔 동안 '큐 지연' 알람(queue-oldest-over-10m)이 울리는 것은 정상이다.
 - 시험 기록 (2026-11-12): EC2를 껐다 켰을 때 컨테이너 3개가 자동으로 올라왔고 11초 만에 api가 응답했다. 꺼진 동안 화면은 정상이었고 webhook 주소는 서명 없는 요청에 401을 돌려줬다.
 
-퍼블릭 IP와 디스크 값까지 없애려면 자원을 지워야 한다 (아래 "종료"). 그때는 DB를 먼저 덤프한다.
+퍼블릭 IP와 디스크 값까지 없애려면 아래 "닫기와 다시 열기"를 쓴다.
+
+## 닫기와 다시 열기 (비용 0)
+
+끄기만 하면 퍼블릭 IP와 디스크 값이 남고 RDS가 7일 뒤 다시 켜진다. 오래 쉴 때는 EC2, 퍼블릭 IP, RDS를 지운다.
+
+```bash
+sgd aws close    # 켜기 → api·worker 멈춤 → DB 백업과 복원 시험 → Terraform으로 EC2, 퍼블릭 IP, RDS 삭제
+sgd aws open     # Terraform으로 다시 만들고 가장 최근 백업을 복원한다 (20분쯤)
+```
+
+- `close`는 plan을 두 번 보여 주고 확인을 받는다. 첫 번째는 RDS 삭제 보호 해제, 두 번째는 삭제 8개와 CloudFront 수정이다. 백업이나 복원 시험이 실패하면 아무것도 지우지 않는다.
+- 닫힌 상태는 `terraform.tfvars`의 `collect_enabled = false`다. 이 상태에서 `sgd up`을 실행해도 다시 만들지 않는다.
+- **그대로 남는 것**: 수신(API Gateway, Lambda, S3 원본, SQS), 화면과 CloudFront 주소, 네트워크, SSM 비밀값. GitHub App 설정과 팀의 설치는 건드리지 않는다.
+- **백업 파일**: `.sgd/backup/db-<시각>.dump`와 같은 이름의 `.json`(표마다 행 수, sha256).
+  - 가입 정보(이름, 학번, 학과)와 운영자 계정(비밀번호 해시, OTP)이 들어 있다. git, 공유 폴더, 메신저에 올리지 않는다.
+  - 이 파일이 없으면 가입 정보, 운영자 계정, 사업·프로그램 지정, 감사 기록을 되살릴 수 없다. PC 밖 한 곳에 더 보관한다.
+  - 설치 목록과 활동(커밋, PR, 이슈, 리뷰)은 GitHub에 남아 있어 다시 열 때 다시 읽는다.
+- `sgd aws backup`만 따로 실행할 수 있다 (EC2와 RDS가 켜져 있을 때). `sgd aws restore --check`는 운영 RDS의 임시 DB에 복원해 행 수만 비교하고 지운다.
+- **완전히 0으로 하려면**: 닫아 둔 동안에도 webhook 요청 수만큼 API Gateway와 S3 요금이 조금 나온다. GitHub App 설정 → Webhook의 Active를 끄면 요청이 오지 않는다. 팀의 설치에는 영향이 없다. 다시 열 때 켠다.
+- **다시 연 뒤**: Webhook Active 켜기 → `sgd test e2e`(대상 aws) → 관리자 화면 'GitHub과 다시 맞추기'. 닫아 둔 동안 새로 설치한 팀은 위 "일시 중지와 재가동"처럼 설치 목록 대조가 필요하다.
+- 시험 기록 (2026-11-12):
+  - 운영 DB를 백업해 운영 RDS의 임시 DB와 로컬 PostgreSQL 17에 복원했고 행 수가 같았다 (표 17개, 행 159개).
+  - `terraform plan`: 지금 설정에서는 변경 0건(주소 이동만), 닫는 설정에서는 삭제 8건과 수정 2건이었다.
+  - `sgd aws open`의 새 RDS 생성과 복원은 아직 해 보지 않았다.
 
 ## 비용 확인 (매주 목요일, T12)
 

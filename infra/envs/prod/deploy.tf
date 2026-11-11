@@ -21,10 +21,11 @@ locals {
     RAW_BUCKET = module.ingest.raw_bucket_name
     WEB_BUCKET = module.web.web_bucket_name
 
-    DB_HOST    = module.data.address
-    DB_PORT    = tostring(module.data.port)
-    DB_NAME    = module.data.db_name
-    DB_USER    = module.data.username
+    # collect_enabled = false면 RDS가 없다. 그때는 app.env도 만들지 않는다 (아래 count)
+    DB_HOST    = try(module.data[0].address, "")
+    DB_PORT    = try(tostring(module.data[0].port), "")
+    DB_NAME    = try(module.data[0].db_name, "")
+    DB_USER    = try(module.data[0].username, "")
     DB_SSLMODE = "require"
 
     PUBLIC_BASE_URL  = module.web.url
@@ -49,6 +50,8 @@ resource "aws_s3_object" "deploy_files" {
 }
 
 resource "aws_s3_object" "app_env" {
+  count = var.collect_enabled ? 1 : 0
+
   bucket       = module.ingest.raw_bucket_name
   key          = "${local.deploy_prefix}app.env"
   content_type = "text/plain"
@@ -56,4 +59,9 @@ resource "aws_s3_object" "app_env" {
     "# Terraform(infra/envs/prod/deploy.tf)이 생성. 비밀값 없음. 직접 고치지 말 것.\n",
     join("", [for k in sort(keys(local.app_env)) : "${k}=${local.app_env[k]}\n"]),
   ])
+}
+
+moved {
+  from = aws_s3_object.app_env
+  to   = aws_s3_object.app_env[0]
 }

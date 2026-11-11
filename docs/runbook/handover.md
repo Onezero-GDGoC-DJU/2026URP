@@ -26,6 +26,8 @@ GitHub ──webhook──▶ API Gateway ─▶ Lambda(서명 검증) ─▶ S3
 | GitHub 조직 `Onezero-GDGoC-DJU` Owner | 조직 Settings → People | 새 담당자를 Owner로 추가한다. Owner는 늘 2명 이상 유지한다. GitHub App, 이미지(GHCR), 이 저장소가 모두 조직 소유라 따로 옮길 것은 없다 |
 | AWS 계정 | 리전 ap-northeast-2 | 새 담당자용 IAM 사용자를 만들고 `sgd aws login`으로 키를 넣는다. 루트 키는 쓰지 않는다. 떠나는 사람의 키는 비활성화한다 |
 | 비용 알림 이메일 | `infra/envs/prod/terraform.tfvars`의 `alert_email` (커밋 안 됨) | 값을 바꾸고 `sgd up`. 새 주소로 온 SNS 확인 메일에서 Confirm을 누른다 |
+| `terraform.tfvars` 파일 전체 | `infra/envs/prod/terraform.tfvars` (커밋 안 됨, 비밀값 없음) | 파일을 그대로 넘긴다. 배포 버전, App ID, Client ID, `collect_enabled`가 들어 있다. 이 파일 없이 `sgd up`을 하면 기본값(v0.1.0, App ID 없음)으로 plan이 나온다 |
+| DB 백업 파일 (닫아 둔 경우) | `.sgd/backup/` (커밋 안 됨, 개인정보 있음) | 암호화해서 직접 넘긴다. 받은 사람은 같은 위치에 두고 `sgd aws open` |
 | 비밀값 | SSM `/student-github-dashboard/*` | 계정에 그대로 있으므로 옮기지 않는다. 떠나는 사람이 값을 알았다면 9절대로 교체한다 |
 | 최고관리자 ID 계정 | 사이트 운영자 로그인 | 지금 최고관리자가 '운영자 계정' 화면에서 새 담당자 계정을 만들거나 `sgd admin bootstrap <id> --target aws`로 만든다. 떠나는 사람의 계정은 비활성화 또는 삭제 |
 | 개발 도구 | 새 담당자 PC | Docker Desktop을 설치하고 이 저장소를 clone한 뒤 `sgd`(Windows는 `sgd.cmd`). 나머지 도구는 컨테이너 안에 있다 |
@@ -64,6 +66,7 @@ GitHub ──webhook──▶ API Gateway ─▶ Lambda(서명 검증) ─▶ S3
 - **비용 확인**: [deploy.md](deploy.md)의 "비용 확인". Budgets 알림 메일이 오면 바로 확인한다.
   - 지금 AWS 계정은 무료 크레딧이 없는 유료 플랜이다 (2026-11-12 확인). EC2와 RDS를 켜 두면 한 달 45~50달러쯤 나온다 (추정).
   - 수집을 쉬는 동안에는 `sgd aws pause`로 EC2와 RDS를 끄고, 다시 열 때 `sgd aws resume`으로 켠다. 꺼 둔 동안에도 팀은 App을 설치할 수 있다. 조건과 주의할 점은 [deploy.md](deploy.md)의 "일시 중지와 재가동"에 있다.
+  - 오래 쉴 때는 `sgd aws close`로 EC2, 퍼블릭 IP, RDS를 지운다 (DB는 `.sgd/backup/`에 백업된다). 다시 열 때는 `sgd aws open`이다. [deploy.md](deploy.md)의 "닫기와 다시 열기"에 있다.
 - **상태 확인**: `sgd status` (대상 aws)로 EC2·RDS 상태를 보고, 컨테이너는 [deploy.md](deploy.md) "EC2 들여다보기"의 `docker compose -p sgd ps`, `logs worker`로 본다.
 - **reconcile 확인**: 관리자 화면 → 저장소 통계 위쪽에서 마지막 reconcile 결과를 본다.
 
@@ -76,7 +79,7 @@ GitHub ──webhook──▶ API Gateway ─▶ Lambda(서명 검증) ─▶ S3
 | 팀 화면에 Install 대신 Request만 보임 | 조직 저장소인데 설치하는 사람이 Owner가 아니다 | 조직 Owner가 조직 Settings → GitHub Apps에서 요청을 승인한다 |
 | worker가 멈춤 | [deploy.md](deploy.md) "EC2 들여다보기"의 worker 로그 | `sudo sgd-deploy` 또는 `sgd aws deploy`. 큐가 4일 동안 보관하고, reconcile이 최대 30일을 다시 읽으므로 그 안에 살리면 빠지는 것이 없다 |
 | 운영자가 잠김, OTP 기기를 잃음 | 감사 기록 | 다른 최고관리자가 OTP를 초기화하거나 `sgd admin reset <id> --target aws` |
-| 화면에 '지금은 로그인과 활동 조회를 쉬고 있습니다'가 나옴, 로그인 버튼이 없음 | `sgd status` (대상 aws)에서 EC2·RDS가 stopped인지 본다 | 일부러 꺼 둔 것이면 정상이다. 다시 열려면 `sgd aws resume` |
+| 화면에 '지금은 로그인과 활동 조회를 쉬고 있습니다'가 나옴, 로그인 버튼이 없음 | `sgd status` (대상 aws)에서 EC2·RDS가 stopped인지, 닫힌 상태인지 본다 | 일부러 꺼 둔 것이면 정상이다. 다시 열려면 꺼 둔 경우 `sgd aws resume`, 닫은 경우 `sgd aws open` |
 | 배포 뒤 이상 | `sgd test e2e` (대상 aws) | 이전 버전으로 `sgd aws deploy --version vX`를 실행한다. 단, 새 DB 마이그레이션이 들어간 버전은 이전 이미지로 되돌릴 수 없다. 그때는 고친 새 버전을 배포한다 |
 
 ## 7. 배포

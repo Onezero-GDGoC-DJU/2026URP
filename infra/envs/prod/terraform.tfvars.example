@@ -10,6 +10,9 @@ app_version = "v0.1.0"
 # github_app_id    = "123456"
 # github_client_id = "Iv23li..."
 
+# 수집을 쉬는 동안 EC2, 퍼블릭 IP, RDS를 지운다 ('sgd aws close'가 false로, 'sgd aws open'이 true로 바꾼다)
+# collect_enabled = false
+
 # 필요할 때만
 # instance_type           = "t3.micro"                 # t3.small이 Free Tier 대상이 아니면
 # admin_ssh_cidrs         = ["1.2.3.4/32"]             # 기본은 SSH 닫힘 (Session Manager 사용)
