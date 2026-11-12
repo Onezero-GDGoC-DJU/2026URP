@@ -116,6 +116,7 @@ GitHub ──webhook──▶ API Gateway ─▶ Lambda(서명 검증) ─▶ S3
 | 데이터·API 계약 | [docs/contracts](../contracts/README.md) |
 | 배포, 비용, EC2 접속, 종료 | [deploy.md](deploy.md) |
 | GitHub App 설정 | [github-app.md](github-app.md) |
+| GitHub App을 다른 조직으로 옮기기, 설치 가이드 Pages 링크 | [github-app-move.md](github-app-move.md) |
 | 운영자 계정, 직위, 로그인 | [backend/api/README.md](../../backend/api/README.md) |
 | 수집, backfill, reconcile | [backend/worker/README.md](../../backend/worker/README.md) |
 | 로컬 개발 환경 | [compose/local/README.md](../../compose/local/README.md) |
