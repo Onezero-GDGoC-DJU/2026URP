@@ -28,7 +28,7 @@
 | 만든 뒤 설정 관리만 | 사업단 조직의 **GitHub App manager** (Owner가 조직 Settings → Developer settings → GitHub Apps에서 지정. 설치·삭제 권한은 없다) |
 
 - Owner 권한을 오래 두기 어렵다면: 이전·생성할 때만 Owner를 받고, 끝나면 App manager로 낮춰 달라고 부탁한다.
-- 교수님이 직접 하실 수도 있다. 그때는 2장(A) 또는 3장(B)을 그대로 보여 드린다.
+- 교수님이 직접 하실 수도 있다. A는 2장을 보여 드리고, B는 Owner용 생성 가이드 [github-app-create-org.md](github-app-create-org.md)를 드린다 (비밀값 없이 App만 만들고 담당 학생을 App manager로 지정하는 순서).
 - 사업단 조직에 Owner가 2명 이상인지 확인한다 (명세 5장: 한 사람이 빠져도 관리할 수 있게).
 
 요청 예시:
@@ -73,6 +73,8 @@ App 이름은 GitHub 전체에서 하나뿐이다. `student-github-dashboard`는
 ### 3-2. 만들기
 
 사업단 조직 → Settings → Developer settings → GitHub Apps → **New GitHub App**
+
+교수님이 만드신다면 [github-app-create-org.md](github-app-create-org.md)대로 Webhook을 끈 채 만들고 App manager로 지정받은 뒤, 아래 표의 주소와 secret, 이벤트 4개를 직접 넣는다.
 
 입력값은 [github-app.md](github-app.md) 1장과 같다. 다른 점만 적는다.
 
