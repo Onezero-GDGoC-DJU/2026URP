@@ -80,6 +80,7 @@ const MENUS = {
   ],
   SUPER_ADMIN: [
     ['/admin', '저장소 통계'],
+    ['/admin/registrations', '동아리 등록 현황'],
     ['/admin/users', '참여자'],
     ['/admin/operators', '운영자 계정'],
     ['/admin/programs', '사업·프로그램 관리'],
@@ -87,6 +88,7 @@ const MENUS = {
   ],
   ADMIN: [
     ['/admin', '저장소 통계'],
+    ['/admin/registrations', '동아리 등록 현황'],
     ['/admin/users', '참여자'],
     ['/admin/programs', '사업·프로그램 관리'],
     ['/admin/audit', '감사 기록'],
@@ -94,6 +96,7 @@ const MENUS = {
   // 교수: 관리자와 같되 직위 변경·감사 기록은 없음 (API와 같음)
   PROFESSOR: [
     ['/admin', '저장소 통계'],
+    ['/admin/registrations', '동아리 등록 현황'],
     ['/admin/users', '참여자'],
     ['/admin/programs', '사업·프로그램 관리'],
     ['/guide/install', '설치 가이드'],
@@ -116,6 +119,7 @@ const MANAGER_ROLES = ['SUPER_ADMIN', 'ADMIN']
 // 관리자 화면 경로별 권한 (나머지 /admin/*는 MANAGER_ROLES)
 const ADMIN_PAGE_ROLES = {
   '/admin': STATS_ROLES,
+  '/admin/registrations': STATS_ROLES,
   '/admin/users': STATS_ROLES,
   '/admin/programs': STATS_ROLES,
   '/admin/operators': ['SUPER_ADMIN'],
@@ -631,6 +635,110 @@ function DataTable({ headers, rows }) {
         </table>
       </div>
       {rows.length === 0 && <Empty />}
+    </>
+  )
+}
+
+function AdminRegistrations({ isPreview }) {
+  const [programFilter, setProgramFilter] = useState('')
+  const [keyword, setKeyword] = useState('')
+  const [reload, setReload] = useState(0)
+  const [result, setResult] = useState(null)
+
+  useEffect(() => {
+    if (isPreview) return
+
+    let cancelled = false
+
+    Promise.all([
+      api('/api/admin/repos?status=LINKED'),
+      api('/api/admin/programs'),
+    ])
+      .then(([repos, programs]) => {
+        if (!cancelled) setResult({ repos: getItems(repos), programs: getItems(programs) })
+      })
+      .catch(() => {
+        if (!cancelled) setResult({ error: true })
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [isPreview, reload])
+
+  const search = keyword.trim().toLowerCase()
+  const rows = (result?.repos ?? [])
+    .filter((repo) => {
+      if (repo.installation_status !== 'ACTIVE') return false
+      if (programFilter === 'unassigned' && repo.program_id != null) return false
+      if (programFilter && programFilter !== 'unassigned' && String(repo.program_id) !== programFilter) {
+        return false
+      }
+      return [repo.full_name, repo.account_login, repo.program_name]
+        .some((value) => value?.toLowerCase().includes(search))
+    })
+    .sort((left, right) => left.full_name.localeCompare(right.full_name))
+
+  return (
+    <>
+      <h1 className="page-title">동아리 등록 현황</h1>
+      <Panel
+        title="연결된 저장소"
+        description="GitHub App 설치가 활성 상태인 저장소를 표시합니다. 한 동아리가 저장소를 여러 개 연결할 수 있습니다."
+        action={(
+          <button
+            className="secondary-button"
+            disabled={!result}
+            onClick={() => {
+              setResult(null)
+              setReload((count) => count + 1)
+            }}
+          >
+            새로고침
+          </button>
+        )}
+      >
+        {isPreview && <p>등록 현황은 운영자 로그인 후 확인할 수 있습니다.</p>}
+        {!isPreview && !result && <p role="status">등록 현황을 불러오는 중입니다.</p>}
+        {result?.error && <p role="alert">등록 현황을 불러오지 못했습니다. 새로고침해 주세요.</p>}
+        {result?.repos && (
+          <>
+            <div className="form-grid">
+              <label>
+                사업·프로그램
+                <select value={programFilter} onChange={(event) => setProgramFilter(event.target.value)}>
+                  <option value="">전체</option>
+                  <option value="unassigned">프로그램 미지정</option>
+                  {result.programs.map((program) => (
+                    <option key={program.id} value={program.id}>
+                      {program.year} · {program.business} / {program.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                검색
+                <input
+                  type="search"
+                  value={keyword}
+                  placeholder="저장소, 설치 계정, 프로그램"
+                  onChange={(event) => setKeyword(event.target.value)}
+                />
+              </label>
+            </div>
+            <p className="muted" role="status">저장소 {rows.length}개</p>
+            <DataTable
+              headers={['저장소', '사업·프로그램', '설치 계정', 'GitHub App 설치일']}
+              rows={rows.map((repo) => [
+                repo.full_name,
+                repo.program_name || '프로그램 미지정',
+                repo.account_login || '-',
+                formatDate(repo.installed_at),
+              ])}
+            />
+          </>
+        )}
+      </Panel>
     </>
   )
 }
@@ -3320,6 +3428,10 @@ export default function App() {
     }
 
     if (path === '/admin') return renderAdminHome()
+
+    if (path === '/admin/registrations') {
+      return <AdminRegistrations key={`${role}:${isPreview}`} isPreview={isPreview} />
+    }
 
     if (path === '/admin/users') return renderAdminUsers()
 
