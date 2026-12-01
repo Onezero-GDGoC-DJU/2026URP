@@ -1,6 +1,15 @@
 export const metrics = [
   ['commits', '커밋'], ['prs', 'PR'], ['issues', '이슈'], ['reviews', 'PR 리뷰'],
 ]
+export const ACTIVITY_START_MONTH = '2026-10'
+
+export function monthlyCsv(rows) {
+  const lines = [
+    ['월', ...metrics.map(([, label]) => label), '합계'],
+    ...rows.map(row => [row.month, ...metrics.map(([key]) => row[key]), row.total]),
+  ]
+  return '\uFEFF' + lines.map(cells => cells.join(',')).join('\r\n') + '\r\n'
+}
 
 export function parseReport(text) {
   const report = JSON.parse(text)
@@ -26,16 +35,17 @@ export function parseReport(text) {
   return report
 }
 
-export function seriesFor(repositories, actor, year, throughMonth) {
+export function seriesFor(repositories, actor, year, throughMonth, startMonth = ACTIVITY_START_MONTH) {
   const rows = Array.from({ length: 12 }, (_, i) => ({
     month: year + '-' + String(i + 1).padStart(2, '0'),
     commits: 0, prs: 0, issues: 0, reviews: 0, total: 0,
-  })).filter(row => row.month <= throughMonth)
+  })).filter(row => row.month >= startMonth && row.month <= throughMonth)
+  const byMonth = new Map(rows.map(row => [row.month, row]))
   for (const repo of repositories) {
     for (const entry of repo.months) {
-      if (!entry.month.startsWith(year + '-') || entry.month > throughMonth ||
+      const row = byMonth.get(entry.month)
+      if (!row ||
           (actor !== '*' && (entry.login?.toLowerCase() ?? '') !== actor)) continue
-      const row = rows[Number(entry.month.slice(-2)) - 1]
       for (const [key] of metrics) {
         row[key] += entry[key]
         row.total += entry[key]

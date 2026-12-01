@@ -21,6 +21,7 @@
 .monthly-bar-row b { text-align: right; }
 .monthly-track { display: flex; overflow: hidden; border-radius: 3px; height: 1.05rem; background: #eff3f7; }
 .monthly-chart summary { cursor: pointer; color: #254f81; }
+.monthly-csv { margin-bottom: 1rem; }
 .monthly-table { overflow-x: auto; }
 .monthly-table table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
 .monthly-table caption { text-align: left; margin-bottom: .5rem; }
