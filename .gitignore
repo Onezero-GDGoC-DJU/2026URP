@@ -25,6 +25,9 @@ __pycache__/
 # sgd 상태 (대상 선택, pem 임시 보관)
 .sgd/
 
+# Private activity exports generated locally and by Actions
+report/
+
 # 웹 빌드 결과, 의존성
 web/dist/
 node_modules/
