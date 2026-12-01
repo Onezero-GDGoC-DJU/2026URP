@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/activity-collect.yml
       - tools/actions_collect.py
+      - web/**
 
 permissions:
   contents: read

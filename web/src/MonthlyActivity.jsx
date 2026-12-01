@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ACTIVITY_START_MONTH, metrics, monthlyCsv, parseReport, seriesFor } from './monthly'
 import './MonthlyActivity.css'
 
@@ -75,29 +75,30 @@ function ActivityView({ report }) {
 }
 
 export default function MonthlyActivity({ initialReport = null }) {
-  const [loaded, setLoaded] = useState(initialReport ? { report: initialReport, id: 0 } : null)
+  const [report, setReport] = useState(initialReport)
   const [error, setError] = useState('')
-  const sequence = useRef(0)
-  async function openFile(event) {
-    const file = event.target.files[0]
-    if (!file) return
-    event.target.value = ''
-    const id = ++sequence.current
-    try {
-      const report = parseReport(await file.text())
-      if (id === sequence.current) { setLoaded({ report, id }); setError('') }
-    } catch {
-      if (id === sequence.current) setError('파일을 열 수 없습니다. 월별 활동 집계 JSON 파일을 선택해 주세요.')
-    }
-  }
+  useEffect(() => {
+    if (initialReport) return
+    const controller = new AbortController()
+    fetch('/activity-data/monthly.json', { cache: 'no-store', signal: controller.signal })
+      .then(response => {
+        if (!response.ok) throw new Error('Report unavailable')
+        return response.text()
+      })
+      .then(text => setReport(parseReport(text)))
+      .catch(() => {
+        if (!controller.signal.aborted) setError('월별 활동 집계를 불러올 수 없습니다.')
+      })
+    return () => controller.abort()
+  }, [initialReport])
   return <section className="monthly-page">
     <h1>월별 활동</h1>
     <p>2026년 10월부터의 커밋, PR, 이슈, 리뷰 건수를 저장소와 GitHub 계정별로 확인합니다.</p>
-    <div className="monthly-file">
-      <label>집계 파일 열기 <input type="file" accept=".json,application/json" onChange={openFile} /></label>
-      <span>{loaded ? '집계 시각 · ' + new Date(loaded.report.generated_at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }) + ' (한국시간)' : '파일은 이 브라우저에서만 열립니다.'}</span>
-    </div>
+    {report && <div className="monthly-file">
+      <span>집계 시각 · {new Date(report.generated_at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })} (한국시간)</span>
+    </div>}
     {error && <p role="alert">{error}</p>}
-    {loaded && <ActivityView key={loaded.id} report={loaded.report} />}
+    {!report && !error && <p role="status">월별 활동을 불러오는 중입니다.</p>}
+    {report && <ActivityView report={report} />}
   </section>
 }

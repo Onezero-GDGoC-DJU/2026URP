@@ -32,7 +32,7 @@
 
 ## 로컬에서 보기
 
-`/activity/monthly`의 **월별 활동**에서 집계 JSON을 열면 저장소·GitHub 계정·연도별 그래프와 건수 표를 볼 수 있다. 파일은 브라우저 메모리에서 읽는다. 운영 서버와 로그인 없이도 사용할 수 있다.
+`/activity/monthly`의 **월별 활동**은 로컬 개발 서버에서 `report/monthly.json`을 자동으로 읽어 저장소·GitHub 계정·연도별 그래프와 건수 표를 보여 준다. 파일 선택은 필요 없다. 집계 JSON은 Git에 올리지 않으며, 일반 웹 배포에 포함되지 않는다.
 
 프로젝트 루트에서 워커 의존성(`backend/worker/requirements.txt`)이 설치된 Python으로 집계한다. 기존 backfill과 같은 기준으로 활성 설치에서 개별 선택한 저장소의 기록을 읽고 한국시간 기준으로 묶는다. 비공개 저장소 이름과 계정이 포함되므로 결과물은 로컬에 보관한다.
 
@@ -43,7 +43,7 @@ npm ci
 node scripts/monthly-html.mjs ../.sgd/reports/monthly.json ../.sgd/reports/monthly.html
 ```
 
-`monthly.html`은 같은 그래프를 집계 파일과 함께 담아 브라우저에서 바로 열 수 있다.
+`monthly.html`은 같은 그래프를 집계 파일과 함께 담아 브라우저에서 바로 열 수 있다. GitHub Actions의 비공개 `monthly-activity` 아티팩트에도 최신 HTML과 JSON이 들어간다.
 
 ```bash
 # 빌드 (예: npm run build → web/dist/)
