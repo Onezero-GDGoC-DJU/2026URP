@@ -60,14 +60,27 @@ class GitHubApp:
         except (URLError, OSError, http.client.HTTPException, ValueError):
             raise GitHubError('GitHub request failed') from None
 
+    def _app_jwt(self):
+        now = int(time.time())
+        return jwt.encode({'iat': now - 60, 'exp': now + 540, 'iss': self.app_id},
+                          self.private_key, algorithm='RS256')
+
+    def installations(self):
+        page = 1
+        while True:
+            batch = self.get(f'/app/installations?per_page=100&page={page}', self._app_jwt())
+            if not isinstance(batch, list):
+                raise GitHubError('Invalid installation list')
+            yield from batch
+            if len(batch) < 100:
+                return
+            page += 1
+
     def installation_token(self, installation_id):
         cached = self._tokens.get(installation_id)
         if cached and cached[1] > time.time():
             return cached[0]
-        now = int(time.time())
-        app_jwt = jwt.encode({'iat': now - 60, 'exp': now + 540, 'iss': self.app_id},
-                             self.private_key, algorithm='RS256')
-        result = self._request('POST', f'/app/installations/{installation_id}/access_tokens', app_jwt)
+        result = self._request('POST', f'/app/installations/{installation_id}/access_tokens', self._app_jwt())
         token = result.get('token') if isinstance(result, dict) else None
         if not isinstance(token, str) or not token:
             raise GitHubError('Missing installation token')

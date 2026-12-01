@@ -8,6 +8,7 @@ import {
   safeLink,
 } from './api'
 import './App.css'
+import MonthlyActivity from './MonthlyActivity'
 
 // 설치 가이드는 App 소개 페이지(Install 버튼)부터 안내한다
 const APP_PAGE_URL = INSTALL_URL.replace(/\/installations\/new$/, '')
@@ -221,11 +222,11 @@ function signupRoleChoice(session) {
 const ADMIN_ENTRY = '/oz-7k2m9x'
 
 // 가입 정보가 없어도 가입 화면으로 보내지 않는 공개 화면
-const PUBLIC_PATHS = ['/', '/guide/install', '/teams/public', '/install/complete', ADMIN_ENTRY]
+const PUBLIC_PATHS = ['/', '/guide/install', '/teams/public', '/install/complete', '/activity/monthly', ADMIN_ENTRY]
 
 // 로그인 확인(/api/me)을 기다리지 않고 바로 보여 주는 안내 화면.
 // 서버(EC2)를 꺼 둔 동안에도 화면 파일은 S3·CloudFront에서 그대로 나오므로 이 화면들은 늘 떠야 한다
-const OPEN_PATHS = ['/', '/guide/install', '/teams/public', '/install/complete']
+const OPEN_PATHS = ['/', '/guide/install', '/teams/public', '/install/complete', '/activity/monthly']
 
 // 서버가 꺼져 있을 때 '쉬는 중' 안내를 보여 주는 화면 (관리자 화면은 평소처럼 드러내지 않는다)
 const PAUSED_PATHS = ['/my/repos', ADMIN_ENTRY]
@@ -3386,6 +3387,7 @@ export default function App() {
     }
 
     if (path === '/') return renderHome()
+    if (path === '/activity/monthly') return <MonthlyActivity />
 
     if (path === ADMIN_ENTRY) return renderAdminEntry()
 
@@ -3468,7 +3470,7 @@ export default function App() {
           </button>
 
           <nav className="navigation">
-            {(MENUS[role] || MENUS.PUBLIC)
+            {[...(MENUS[role] || MENUS.PUBLIC), ['/activity/monthly', '월별 활동']]
               .filter(([url]) => PUBLIC_TEAMS_ENABLED || url !== '/teams/public')
               .map(([url, label]) => (
               <button
