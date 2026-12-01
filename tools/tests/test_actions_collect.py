@@ -7,7 +7,8 @@ import psycopg
 import pytest
 
 from backend.worker.db import migrate
-from tools.actions_collect import START, collect
+from tools.actions_collect import START, collect, fetch_snapshot
+from tools.monthly_report import collect as collect_standalone
 
 
 @pytest.fixture
@@ -28,10 +29,39 @@ def conn():
 class GitHub:
     def installations(self):
         return [{'id': 1, 'account': {'id': 2, 'login': 'team', 'type': 'Organization'},
-                 'repository_selection': 'selected', 'created_at': START.isoformat()}]
+                 'repository_selection': 'selected', 'suspended_at': None,
+                 'created_at': START.isoformat()}]
 
     def repositories(self, installation_id):
         return [{'id': 3, 'full_name': 'team/project', 'private': True}]
+
+
+def test_personal_test_repository_is_excluded_from_both_reports():
+    github = GitHub()
+    github.repositories = lambda _: [
+        {'id': 3, 'full_name': 'team/project', 'private': True},
+        {'id': 4, 'full_name': 'LiU-SKY/fastunnel', 'private': True},
+    ]
+    with patch('tools.actions_collect.backfill.fetch', return_value=[]) as fetch:
+        _, snapshot = fetch_snapshot(github)
+        standalone = collect_standalone(github)
+    assert [(repo['full_name'], rows) for repo, rows in snapshot[0][1]] == [
+        ('team/project', []), ('LiU-SKY/fastunnel', None)]
+    assert [repo['name'] for repo in standalone['repositories']] == ['team/project']
+    assert fetch.call_count == 2
+
+
+def test_excluded_repository_stays_in_inventory_but_not_report(conn):
+    github = GitHub()
+    github.repositories = lambda _: [
+        {'id': 3, 'full_name': 'team/project', 'private': True},
+        {'id': 4, 'full_name': 'LiU-SKY/fastunnel', 'private': True},
+    ]
+    with patch('tools.actions_collect.backfill.fetch', return_value=[]):
+        report = collect(conn, github)
+    assert [repo['name'] for repo in report['repositories']] == ['team/project']
+    assert conn.execute("SELECT status FROM urp.repos WHERE repo_id=4").fetchone()[0] == 'LINKED'
+    assert conn.execute('SELECT last_synced_at FROM urp.repos WHERE repo_id=4').fetchone()[0] is None
 
 
 def test_retry_is_idempotent_and_failed_fetch_keeps_previous_snapshot(conn):

@@ -9,7 +9,7 @@ import psycopg
 
 from backend.worker import activities, backfill
 from backend.worker.github import GitHubApp, GitHubError
-from tools.monthly_report import monthly_counts
+from tools.monthly_report import EXCLUDED_REPOSITORIES, monthly_counts
 
 START = datetime(2026, 9, 30, 15, tzinfo=timezone.utc)
 
@@ -35,6 +35,10 @@ def fetch_snapshot(github):
         repos = []
         if not item.get('suspended_at') and item['repository_selection'] == 'selected':
             for repo in github.repositories(item['id']):
+                if repo['full_name'].casefold() in EXCLUDED_REPOSITORIES:
+                    print(f"Skipping test repository {repo['full_name']}", flush=True)
+                    repos.append((repo, None))
+                    continue
                 print(f"Reading {repo['full_name']}", flush=True)
                 notes = {}
                 fetched = backfill.fetch(github, item['id'], repo['full_name'], START, notes)
@@ -76,8 +80,9 @@ def collect(conn, github, fetched=None):
                         installation_id=EXCLUDED.installation_id, full_name=EXCLUDED.full_name,
                         is_private=EXCLUDED.is_private, status='LINKED'""",
                     (repo['id'], item['id'], repo['full_name'], repo['private']))
-                activities.upsert(conn, repo['id'], rows, reopened=True)
-                conn.execute("UPDATE repos SET last_synced_at=now() WHERE repo_id=%s", (repo['id'],))
+                if rows is not None:
+                    activities.upsert(conn, repo['id'], rows, reopened=True)
+                    conn.execute("UPDATE repos SET last_synced_at=now() WHERE repo_id=%s", (repo['id'],))
         conn.execute("""UPDATE installations SET status='REMOVED', removed_at=now()
                         WHERE installation_id <> ALL(%s) AND status <> 'REMOVED'""",
                      ([item['id'] for item in installations],))
@@ -86,6 +91,8 @@ def collect(conn, github, fetched=None):
                                 ORDER BY full_name""").fetchall()
         report = {'version': 1, 'generated_at': datetime.now(timezone.utc).isoformat(), 'repositories': []}
         for rid, name in repos:
+            if name.casefold() in EXCLUDED_REPOSITORIES:
+                continue
             rows = conn.execute("""SELECT kind,ref,actor_github_id,actor_login,title,state,
                                    occurred_at,url,merged_at,parent_ref FROM activities
                                    WHERE repo_id=%s AND occurred_at >= %s""", (rid, START)).fetchall()

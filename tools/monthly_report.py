@@ -13,6 +13,8 @@ from backend.worker.github import GitHubApp
 
 KST = timezone(timedelta(hours=9))
 FIELDS = {'COMMIT': 'commits', 'PR': 'prs', 'ISSUE': 'issues', 'REVIEW': 'reviews'}
+# A team member installed this personal repository only for a setup test.
+EXCLUDED_REPOSITORIES = frozenset({'liu-sky/fastunnel'})
 
 
 def monthly_counts(rows):
@@ -36,6 +38,8 @@ def collect(github):
         if app['repository_selection'] != 'selected' or app['suspended_at']:
             continue
         for repo in github.repositories(app['id']):
+            if repo['full_name'].casefold() in EXCLUDED_REPOSITORIES:
+                continue
             notes = {}
             rows = backfill.fetch(github, app['id'], repo['full_name'], None, notes)
             repos.append({'name': repo['full_name'], 'months': monthly_counts(rows),
