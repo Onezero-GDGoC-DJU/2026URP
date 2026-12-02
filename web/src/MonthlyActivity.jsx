@@ -91,13 +91,9 @@ function ActivityView({ report }) {
   </>
 }
 
-function ComparisonView({ report }) {
+function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoChange, metric, onMetricChange }) {
   const through = throughMonth(report)
   const months = reportMonths(through)
-  const [month, setMonth] = useState(() => defaultComparisonMonth(through))
-  const [repoName, setRepoName] = useState(() =>
-    repositoryComparison(report.repositories, defaultComparisonMonth(through))[0]?.name ?? '')
-  const [metric, setMetric] = useState('total')
   const repoRows = repositoryComparison(report.repositories, month)
   const repo = report.repositories.find(item => item.name === repoName)
   const people = repo ? contributorComparison(repo, month, metric) : null
@@ -114,29 +110,29 @@ function ComparisonView({ report }) {
   const metricLabel = metric === 'total' ? '전체 활동' : metrics.find(([key]) => key === metric)?.[1]
 
   return <>
-    <div className="comparison-controls">
-      <label>비교 월<select value={month} onChange={event => setMonth(event.target.value)}>
+    <div className={`comparison-controls${view === 'repositories' ? ' repository-only' : ''}`}>
+      <label>비교 월<select value={month} onChange={event => onMonthChange(event.target.value)}>
         {[...months].reverse().map(item =>
           <option key={item} value={item}>{monthLabel(item)}{item === through ? ' · 진행 중' : ''}</option>)}
       </select></label>
-      <label>기여를 볼 저장소<select value={repoName} onChange={event => setRepoName(event.target.value)}>
+      {view === 'contributors' && <label>기여를 볼 저장소<select value={repoName} onChange={event => onRepoChange(event.target.value)}>
         {report.repositories.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
-      </select></label>
+      </select></label>}
     </div>
     {month === through && <p className="comparison-note" role="note">
       이번 달은 집계 중입니다. 지난달 전체와 비교한 증감은 월말에 달라질 수 있습니다.
     </p>}
-    <section className="comparison-panel" aria-labelledby="repo-compare-title">
+    {view === 'repositories' && <section className="comparison-panel" aria-labelledby="repo-compare-title">
       <div className="comparison-heading">
         <div><h2 id="repo-compare-title">{monthLabel(month)} 저장소별 변화</h2>
-          <p>팀 연결 정보가 없어 저장소를 비교 단위로 표시합니다. 같은 팀의 여러 저장소는 합산하지 않습니다.</p></div>
+          <p>팀 연결 정보가 없어 저장소를 비교 단위로 표시합니다. 같은 팀의 여러 저장소는 합산하지 않습니다. 저장소를 누르면 아래에서 월별 추이를 볼 수 있습니다.</p></div>
         <div className="comparison-summary"><strong>{total.toLocaleString()}건</strong>
           <span>전월 대비 {deltaLabel(totalDelta)}</span></div>
       </div>
       <ol className="comparison-repo-list">{repoRows.map(row =>
         <li key={row.name}>
           <button type="button" className={row.name === repoName ? 'selected' : ''}
-            aria-pressed={row.name === repoName} onClick={() => setRepoName(row.name)}>
+            aria-pressed={row.name === repoName} onClick={() => onRepoChange(row.name)}>
             <span className="comparison-name">{row.name}</span>
             <span className="comparison-track" aria-hidden="true">
               <i style={{ width: `${row.current.total / repoPeak * 100}%` }} /></span>
@@ -146,8 +142,8 @@ function ComparisonView({ report }) {
           </button>
         </li>)}</ol>
       {!repoRows.length && <p role="status">비교할 저장소가 없습니다.</p>}
-    </section>
-    {repo && <>
+    </section>}
+    {view === 'repositories' && repo &&
       <section className="comparison-panel" aria-labelledby="repo-trend-title">
         <div className="comparison-heading"><div>
           <h2 id="repo-trend-title">{repo.name} 월별 추이</h2>
@@ -162,12 +158,14 @@ function ComparisonView({ report }) {
             <span className={row.delta > 0 ? 'delta-up' : row.delta < 0 ? 'delta-down' : ''}>
               {deltaLabel(row.delta)}</span>
           </div>)}</div>
-      </section>
+      </section>}
+    {view === 'contributors' && !repo && <p role="status">비교할 저장소가 없습니다.</p>}
+    {view === 'contributors' && repo &&
       <section className="comparison-panel" aria-labelledby="contributors-title">
         <div className="comparison-heading">
           <div><h2 id="contributors-title">{repo.name} 기여자 비교</h2>
             <p>{monthLabel(month)} GitHub 계정별 기록입니다.</p></div>
-          <label>비교 지표<select value={metric} onChange={event => setMetric(event.target.value)}>
+          <label>비교 지표<select value={metric} onChange={event => onMetricChange(event.target.value)}>
             <option value="total">전체 활동</option>
             {metrics.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
@@ -197,8 +195,7 @@ function ComparisonView({ report }) {
               {metrics.map(([key]) => <td key={key}>{row.current[key].toLocaleString()}</td>)}
               <td>{row.current.total.toLocaleString()}</td></tr>)}</tbody>
         </table></div></details>
-      </section>
-    </>}
+      </section>}
   </>
 }
 
@@ -206,7 +203,14 @@ export default function MonthlyActivity({ initialReport = null }) {
   const [report, setReport] = useState(initialReport)
   const [error, setError] = useState('')
   const [tab, setTab] = useState('monthly')
+  const [comparisonMonth, setComparisonMonth] = useState(null)
+  const [selectedRepoName, setSelectedRepoName] = useState(null)
+  const [metric, setMetric] = useState('total')
   const tabId = useId()
+  const month = comparisonMonth ?? defaultComparisonMonth(report ? throughMonth(report) : ACTIVITY_START_MONTH)
+  const repoName = selectedRepoName ??
+    (report ? repositoryComparison(report.repositories, month)[0]?.name ?? '' : '')
+  const tabs = ['monthly', 'repositories', 'contributors']
   useEffect(() => {
     if (initialReport) return
     const controller = new AbortController()
@@ -231,8 +235,8 @@ export default function MonthlyActivity({ initialReport = null }) {
     {!report && !error && <p role="status">월별 활동을 불러오는 중입니다.</p>}
     {report && <>
       <div className="monthly-tabs" role="tablist" aria-label="활동 분석 화면" onKeyDown={event => {
-        const next = event.key === 'ArrowRight' ? 'compare' :
-          event.key === 'ArrowLeft' ? 'monthly' : null
+        const direction = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+        const next = direction ? tabs[(tabs.indexOf(tab) + direction + tabs.length) % tabs.length] : null
         if (!next) return
         event.preventDefault()
         setTab(next)
@@ -241,14 +245,23 @@ export default function MonthlyActivity({ initialReport = null }) {
         <button type="button" role="tab" id={`${tabId}-monthly-tab`}
           aria-controls={`${tabId}-monthly-panel`} aria-selected={tab === 'monthly'}
           tabIndex={tab === 'monthly' ? 0 : -1} onClick={() => setTab('monthly')}>월별 활동</button>
-        <button type="button" role="tab" id={`${tabId}-compare-tab`}
-          aria-controls={`${tabId}-compare-panel`} aria-selected={tab === 'compare'}
-          tabIndex={tab === 'compare' ? 0 : -1} onClick={() => setTab('compare')}>저장소·기여 비교</button>
+        <button type="button" role="tab" id={`${tabId}-repositories-tab`}
+          aria-controls={`${tabId}-repositories-panel`} aria-selected={tab === 'repositories'}
+          tabIndex={tab === 'repositories' ? 0 : -1} onClick={() => setTab('repositories')}>저장소 비교</button>
+        <button type="button" role="tab" id={`${tabId}-contributors-tab`}
+          aria-controls={`${tabId}-contributors-panel`} aria-selected={tab === 'contributors'}
+          tabIndex={tab === 'contributors' ? 0 : -1} onClick={() => setTab('contributors')}>저장소 내 기여자 비교</button>
       </div>
       <div role="tabpanel" id={`${tabId}-monthly-panel`} aria-labelledby={`${tabId}-monthly-tab`}
         hidden={tab !== 'monthly'}><ActivityView report={report} /></div>
-      <div role="tabpanel" id={`${tabId}-compare-panel`} aria-labelledby={`${tabId}-compare-tab`}
-        hidden={tab !== 'compare'}><ComparisonView report={report} /></div>
+      <div role="tabpanel" id={`${tabId}-repositories-panel`} aria-labelledby={`${tabId}-repositories-tab`}
+        hidden={tab !== 'repositories'}><ComparisonView report={report} view="repositories" month={month}
+          onMonthChange={setComparisonMonth} repoName={repoName} onRepoChange={setSelectedRepoName}
+          metric={metric} onMetricChange={setMetric} /></div>
+      <div role="tabpanel" id={`${tabId}-contributors-panel`} aria-labelledby={`${tabId}-contributors-tab`}
+        hidden={tab !== 'contributors'}><ComparisonView report={report} view="contributors" month={month}
+          onMonthChange={setComparisonMonth} repoName={repoName} onRepoChange={setSelectedRepoName}
+          metric={metric} onMetricChange={setMetric} /></div>
     </>}
   </section>
 }

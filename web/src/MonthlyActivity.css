@@ -27,13 +27,14 @@
 .monthly-table caption { text-align: left; margin-bottom: .5rem; }
 .monthly-table td, .monthly-table th { padding: .5rem; text-align: right; border-bottom: 1px solid #e0e9f1; white-space: nowrap; }
 .monthly-table th:first-child { text-align: left; }
-.monthly-tabs { display: flex; gap: .5rem; margin-top: 1.25rem; border-bottom: 1px solid #cbd9e6; }
-.monthly-tabs button { min-height: 3rem; padding: .65rem 1.1rem; border: 0; border-bottom: 3px solid transparent; background: transparent; color: #52657a; font: inherit; font-weight: 700; cursor: pointer; }
+.monthly-tabs { display: flex; gap: .5rem; margin-top: 1.25rem; overflow-x: auto; border-bottom: 1px solid #cbd9e6; }
+.monthly-tabs button { flex: 0 0 auto; min-height: 3rem; padding: .65rem 1.1rem; border: 0; border-bottom: 3px solid transparent; background: transparent; color: #52657a; font: inherit; font-weight: 700; white-space: nowrap; cursor: pointer; }
 .monthly-tabs button[aria-selected="true"] { border-bottom-color: #205397; color: #173d70; }
 .monthly-tabs button:focus-visible, .comparison-repo-list button:focus-visible { outline: 3px solid #a6c8f0; outline-offset: 2px; }
 .monthly-page [role="tabpanel"][hidden] { display: none; }
 .comparison-controls, .comparison-panel { margin-top: 1rem; padding: clamp(1rem, 3vw, 1.6rem); border: 1px solid #d9e4ee; border-radius: 14px; background: #fff; }
 .comparison-controls { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 2fr); gap: 1rem; }
+.comparison-controls.repository-only { grid-template-columns: minmax(0, 16rem); }
 .comparison-controls label, .comparison-heading label { display: grid; gap: .45rem; min-width: 0; font-weight: 700; font-size: .95rem; }
 .comparison-controls select, .comparison-heading select { width: 100%; min-height: 2.75rem; padding: .55rem 2rem .55rem .7rem; border: 1px solid #a9bacb; border-radius: 7px; background: #fff; color: #213853; font: inherit; }
 .comparison-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
@@ -63,6 +64,7 @@
 @media (max-width: 650px) { .monthly-filters { grid-template-columns: 1fr; } }
 @media (max-width: 760px) {
   .comparison-controls { grid-template-columns: 1fr; }
+  .comparison-controls.repository-only { grid-template-columns: 1fr; }
   .comparison-summary { text-align: left; }
   .comparison-repo-list button, .contributor-list li, .comparison-trend-row {
     grid-template-columns: minmax(0, 1fr) auto;
