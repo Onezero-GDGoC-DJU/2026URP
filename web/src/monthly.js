@@ -2,6 +2,7 @@ export const metrics = [
   ['commits', '커밋'], ['prs', 'PR'], ['issues', '이슈'], ['reviews', 'PR 리뷰'],
 ]
 export const ACTIVITY_START_MONTH = '2026-10'
+export const ALL_PERIOD = 'all'
 
 export function monthlyCsv(rows) {
   const lines = [
@@ -86,13 +87,17 @@ function addCounts(target, source) {
   }
 }
 
-export function repositoryComparison(repositories, month, startMonth = ACTIVITY_START_MONTH) {
-  const prior = previousMonth(month) >= startMonth ? previousMonth(month) : null
+export function repositoryComparison(repositories, month, startMonth = ACTIVITY_START_MONTH, throughMonth) {
+  const allPeriod = month === ALL_PERIOD
+  if (allPeriod && !throughMonth) throw new Error('전체 기간의 종료 월이 필요합니다.')
+  const prior = !allPeriod && previousMonth(month) >= startMonth ? previousMonth(month) : null
   return repositories.map(repo => {
     const current = emptyCounts()
     const previous = prior ? emptyCounts() : null
     for (const entry of repo.months) {
-      if (entry.month === month) addCounts(current, entry)
+      if (allPeriod ? entry.month >= startMonth && entry.month <= throughMonth : entry.month === month) {
+        addCounts(current, entry)
+      }
       if (previous && entry.month === prior) addCounts(previous, entry)
     }
     return {
@@ -102,20 +107,23 @@ export function repositoryComparison(repositories, month, startMonth = ACTIVITY_
   }).sort((a, b) => b.current.total - a.current.total || a.name.localeCompare(b.name))
 }
 
-export function contributorComparison(repo, month, metric = 'total', startMonth = ACTIVITY_START_MONTH) {
+export function contributorComparison(repo, month, metric = 'total', startMonth = ACTIVITY_START_MONTH, throughMonth) {
   if (metric !== 'total' && !metrics.some(([key]) => key === metric)) {
     throw new Error('알 수 없는 활동 종류입니다.')
   }
-  const prior = previousMonth(month) >= startMonth ? previousMonth(month) : null
+  const allPeriod = month === ALL_PERIOD
+  if (allPeriod && !throughMonth) throw new Error('전체 기간의 종료 월이 필요합니다.')
+  const prior = !allPeriod && previousMonth(month) >= startMonth ? previousMonth(month) : null
   const byLogin = new Map()
   for (const entry of repo.months) {
-    if (entry.month !== month && entry.month !== prior) continue
+    const inCurrent = allPeriod ? entry.month >= startMonth && entry.month <= throughMonth : entry.month === month
+    if (!inCurrent && entry.month !== prior) continue
     const login = entry.login?.toLowerCase() ?? null
     if (!byLogin.has(login)) {
       byLogin.set(login, { login, current: emptyCounts(), previous: prior ? emptyCounts() : null })
     }
     const row = byLogin.get(login)
-    addCounts(entry.month === month ? row.current : row.previous, entry)
+    addCounts(inCurrent ? row.current : row.previous, entry)
   }
   const ranked = [...byLogin.values()]
     .filter(row => row.current.total > 0 && row.login !== null)

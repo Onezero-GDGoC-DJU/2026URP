@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import {
-  ACTIVITY_START_MONTH, contributorComparison, defaultComparisonMonth, metrics,
+  ACTIVITY_START_MONTH, ALL_PERIOD, contributorComparison, defaultComparisonMonth, metrics,
   monthlyCsv, parseReport, reportMonths, repositoryComparison, seriesFor,
 } from './monthly'
 import './MonthlyActivity.css'
@@ -11,6 +11,10 @@ function throughMonth(report) {
 
 function monthLabel(month) {
   return `${month.slice(0, 4)}년 ${Number(month.slice(5))}월`
+}
+
+function periodLabel(month) {
+  return month === ALL_PERIOD ? '전체 기간' : monthLabel(month)
 }
 
 function deltaLabel(delta) {
@@ -94,9 +98,9 @@ function ActivityView({ report }) {
 function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoChange, metric, onMetricChange }) {
   const through = throughMonth(report)
   const months = reportMonths(through)
-  const repoRows = repositoryComparison(report.repositories, month)
+  const repoRows = repositoryComparison(report.repositories, month, ACTIVITY_START_MONTH, through)
   const repo = report.repositories.find(item => item.name === repoName)
-  const people = repo ? contributorComparison(repo, month, metric) : null
+  const people = repo ? contributorComparison(repo, month, metric, ACTIVITY_START_MONTH, through) : null
   const visiblePeople = people?.ranked.filter(row => row.current[metric] > 0) ?? []
   const unlinked = people?.unlinked[metric] ?? 0
   const repoPeak = Math.max(1, ...repoRows.map(row => row.current.total))
@@ -111,7 +115,8 @@ function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoCh
 
   return <>
     <div className={`comparison-controls${view === 'repositories' ? ' repository-only' : ''}`}>
-      <label>비교 월<select value={month} onChange={event => onMonthChange(event.target.value)}>
+      <label>비교 기간<select value={month} onChange={event => onMonthChange(event.target.value)}>
+        <option value={ALL_PERIOD}>전체 기간 ({monthLabel(ACTIVITY_START_MONTH)}~{monthLabel(through)})</option>
         {[...months].reverse().map(item =>
           <option key={item} value={item}>{monthLabel(item)}{item === through ? ' · 진행 중' : ''}</option>)}
       </select></label>
@@ -122,12 +127,15 @@ function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoCh
     {month === through && <p className="comparison-note" role="note">
       이번 달은 집계 중입니다. 지난달 전체와 비교한 증감은 월말에 달라질 수 있습니다.
     </p>}
+    {month === ALL_PERIOD && <p className="comparison-note" role="note">
+      전체 기간에는 집계 중인 이번 달도 포함됩니다. 누적 건수는 갱신될 수 있습니다.
+    </p>}
     {view === 'repositories' && <section className="comparison-panel" aria-labelledby="repo-compare-title">
       <div className="comparison-heading">
-        <div><h2 id="repo-compare-title">{monthLabel(month)} 저장소별 변화</h2>
+        <div><h2 id="repo-compare-title">{periodLabel(month)} 저장소별 {month === ALL_PERIOD ? '활동' : '변화'}</h2>
           <p>팀 연결 정보가 없어 저장소를 비교 단위로 표시합니다. 같은 팀의 여러 저장소는 합산하지 않습니다. 저장소를 누르면 아래에서 월별 추이를 볼 수 있습니다.</p></div>
         <div className="comparison-summary"><strong>{total.toLocaleString()}건</strong>
-          <span>전월 대비 {deltaLabel(totalDelta)}</span></div>
+          <span>{month === ALL_PERIOD ? `${monthLabel(ACTIVITY_START_MONTH)}부터의 누적 활동` : `전월 대비 ${deltaLabel(totalDelta)}`}</span></div>
       </div>
       <ol className="comparison-repo-list">{repoRows.map(row =>
         <li key={row.name}>
@@ -138,7 +146,7 @@ function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoCh
               <i style={{ width: `${row.current.total / repoPeak * 100}%` }} /></span>
             <strong>{row.current.total.toLocaleString()}건</strong>
             <span className={row.delta > 0 ? 'delta-up' : row.delta < 0 ? 'delta-down' : ''}>
-              {deltaLabel(row.delta)}</span>
+              {month === ALL_PERIOD ? '누적' : deltaLabel(row.delta)}</span>
           </button>
         </li>)}</ol>
       {!repoRows.length && <p role="status">비교할 저장소가 없습니다.</p>}
@@ -164,7 +172,7 @@ function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoCh
       <section className="comparison-panel" aria-labelledby="contributors-title">
         <div className="comparison-heading">
           <div><h2 id="contributors-title">{repo.name} 기여자 비교</h2>
-            <p>{monthLabel(month)} GitHub 계정별 기록입니다.</p></div>
+            <p>{periodLabel(month)} GitHub 계정별 기록입니다.</p></div>
           <label>비교 지표<select value={metric} onChange={event => onMetricChange(event.target.value)}>
             <option value="total">전체 활동</option>
             {metrics.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
@@ -179,16 +187,16 @@ function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoCh
               <strong>{row.current[metric].toLocaleString()}건</strong>
               <span className={row.previous && row.current[metric] > row.previous[metric] ? 'delta-up' :
                 row.previous && row.current[metric] < row.previous[metric] ? 'delta-down' : ''}>
-                {deltaLabel(row.previous ? row.current[metric] - row.previous[metric] : null)}</span>
+                {month === ALL_PERIOD ? '누적' : deltaLabel(row.previous ? row.current[metric] - row.previous[metric] : null)}</span>
             </li>)}
-        </ol> : <p role="status">선택한 월과 지표에 기록된 기여자가 없습니다.</p>}
+        </ol> : <p role="status">선택한 기간과 지표에 기록된 기여자가 없습니다.</p>}
         {unlinked > 0 && <p className="comparison-note">
           GitHub 계정이 연결되지 않은 {metricLabel} {unlinked.toLocaleString()}건은 개인 순위에서 제외했습니다.
         </p>}
         {repo.truncated && <p className="comparison-note">수집 상한에 도달해 일부 이전 기록이 빠질 수 있습니다.</p>}
         <p className="comparison-caveat">건수는 작업의 규모나 품질을 평가한 점수가 아닙니다. 전체 활동은 커밋·PR·이슈·리뷰 건수를 더한 값입니다.</p>
         <details><summary>기여자별 건수 표 보기</summary><div className="monthly-table"><table>
-          <caption>{monthLabel(month)} {repo.name} 기여자별 건수</caption>
+          <caption>{periodLabel(month)} {repo.name} 기여자별 건수</caption>
           <thead><tr><th>계정</th>{metrics.map(([, label]) => <th key={label}>{label}</th>)}<th>합계</th></tr></thead>
           <tbody>{[...people.ranked, ...(people.unlinked.total ? [{ login: null, current: people.unlinked }] : [])]
             .map(row => <tr key={row.login ?? 'unlinked'}><th scope="row">{row.login ?? 'GitHub 계정 미연결'}</th>
@@ -209,7 +217,7 @@ export default function MonthlyActivity({ initialReport = null }) {
   const tabId = useId()
   const month = comparisonMonth ?? defaultComparisonMonth(report ? throughMonth(report) : ACTIVITY_START_MONTH)
   const repoName = selectedRepoName ??
-    (report ? repositoryComparison(report.repositories, month)[0]?.name ?? '' : '')
+    (report ? repositoryComparison(report.repositories, month, ACTIVITY_START_MONTH, throughMonth(report))[0]?.name ?? '' : '')
   const tabs = ['monthly', 'repositories', 'contributors']
   useEffect(() => {
     if (initialReport) return

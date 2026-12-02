@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  contributorComparison, defaultComparisonMonth, monthlyCsv, parseReport,
+  ALL_PERIOD, contributorComparison, defaultComparisonMonth, monthlyCsv, parseReport,
   previousMonth, reportMonths, repositoryComparison, seriesFor,
 } from '../src/monthly.js'
 
@@ -82,4 +82,22 @@ test('ranks connected GitHub accounts by chosen activity and separates unlinked 
   const prs = contributorComparison(repo, '2026-11', 'prs')
   assert.deepEqual(prs.ranked.map(row => row.login), ['carl', 'alice', 'bob'])
   assert.throws(() => contributorComparison(repo, '2026-11', 'score'))
+})
+
+test('whole-period comparison sums October onward through the report month in both tabs', () => {
+  const entries = [
+    { name: 'team/one', months: [
+      month('2026-09', 'Alice', 20), month('2026-10', 'Alice', 2),
+      month('2026-11', 'alice', 3), month('2026-11', 'bob', 1),
+      month('2026-12', 'bob', 10), month('2026-11', null, 2),
+    ] },
+    { name: 'team/two', months: [month('2026-10', 'carol', 4)] },
+  ]
+  const repositories = repositoryComparison(entries, ALL_PERIOD, '2026-10', '2026-11')
+  assert.deepEqual(repositories.map(row => [row.name, row.current.total, row.delta]),
+    [['team/one', 8, null], ['team/two', 4, null]])
+  const contributors = contributorComparison(entries[0], ALL_PERIOD, 'total', '2026-10', '2026-11')
+  assert.deepEqual(contributors.ranked.map(row => [row.login, row.current.total, row.previous]),
+    [['alice', 5, null], ['bob', 1, null]])
+  assert.equal(contributors.unlinked.total, 2)
 })
