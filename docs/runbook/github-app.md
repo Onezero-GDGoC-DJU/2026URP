@@ -79,3 +79,7 @@ Organization permissions, Account permissions: 모두 No access (이메일 권�
 ## 유출이 의심되면
 
 GitHub에서 해당 키/secret을 새로 만들고 이전 것을 삭제 → `sgd aws secret ...`로 교체 → `sgd aws deploy`. 팀 채널에 공유 (명세 9장).
+
+## 다른 조직으로 옮기기
+
+소유권 이전과 새로 만들기, 설치 가이드 링크 교체: [github-app-move.md](github-app-move.md)
