@@ -142,3 +142,15 @@ export function contributorComparison(repo, month, metric = 'total', startMonth 
     previousMonth: prior,
   }
 }
+
+export function contributorShares(comparison, metric = 'total', limit = 6) {
+  const contributors = comparison.ranked.filter(row => row.current[metric] > 0)
+  const segments = contributors.slice(0, limit).map(row => ({
+    key: row.login, label: row.login, value: row.current[metric], kind: 'account',
+  }))
+  const other = contributors.slice(limit).reduce((sum, row) => sum + row.current[metric], 0)
+  if (other) segments.push({ key: 'other', label: '그 외 기여자', value: other, kind: 'other' })
+  const unlinked = comparison.unlinked[metric]
+  if (unlinked) segments.push({ key: 'unlinked', label: '계정 미연결', value: unlinked, kind: 'unlinked' })
+  return { segments, total: segments.reduce((sum, segment) => sum + segment.value, 0) }
+}

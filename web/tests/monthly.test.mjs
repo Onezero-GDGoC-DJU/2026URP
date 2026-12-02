@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  ALL_PERIOD, comparisonBounds, contributorComparison, defaultComparisonMonth, monthlyCsv, parseReport,
+  ALL_PERIOD, comparisonBounds, contributorComparison, contributorShares,
+  defaultComparisonMonth, monthlyCsv, parseReport,
   previousMonth, reportMonths, repositoryComparison, seriesFor,
 } from '../src/monthly.js'
 
@@ -119,4 +120,19 @@ test('year selection limits all-month totals while preserving the all-years view
   assert.equal(repositoryComparison([repo], ALL_PERIOD, allYears.start, allYears.end)[0].current.total, 9)
   assert.deepEqual(contributorComparison(repo, ALL_PERIOD, 'total', year2026.start, year2026.end)
     .ranked.map(row => [row.login, row.current.total]), [['bob', 3], ['alice', 2]])
+})
+
+test('contributor chart groups smaller accounts and includes unlinked activity in its total', () => {
+  const repo = { months: [
+    ...Array.from({ length: 7 }, (_, index) => month('2026-11', `user${index + 1}`, index + 1)),
+    month('2026-11', null, 3),
+  ] }
+  const comparison = contributorComparison(repo, '2026-11', 'commits')
+  const chart = contributorShares(comparison, 'commits')
+  assert.equal(chart.total, 31)
+  assert.deepEqual(chart.segments.map(segment => [segment.label, segment.value]), [
+    ['user7', 7], ['user6', 6], ['user5', 5], ['user4', 4], ['user3', 3], ['user2', 2],
+    ['그 외 기여자', 1], ['계정 미연결', 3],
+  ])
+  assert.deepEqual(contributorShares(contributorComparison({ months: [] }, '2026-11')).segments, [])
 })

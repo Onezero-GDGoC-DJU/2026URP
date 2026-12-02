@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import {
-  ACTIVITY_START_MONTH, ALL_PERIOD, comparisonBounds, contributorComparison, metrics,
+  ACTIVITY_START_MONTH, ALL_PERIOD, comparisonBounds, contributorComparison, contributorShares, metrics,
   monthlyCsv, parseReport, reportMonths, repositoryComparison, seriesFor,
 } from './monthly'
 import './MonthlyActivity.css'
@@ -22,6 +22,19 @@ function deltaLabel(delta) {
   if (delta === null) return '비교 기준 없음'
   if (delta === 0) return '변화 없음'
   return `${delta > 0 ? '+' : ''}${delta.toLocaleString()}건`
+}
+
+const contributorColors = ['#205397', '#148073', '#c77d24', '#815ba5', '#b84f69', '#4789ac']
+
+function pieBackground(segments, total) {
+  let start = 0
+  const stops = segments.map((segment, index) => {
+    const end = index === segments.length - 1 ? 100 : start + segment.value / total * 100
+    const stop = `${segment.color} ${start.toFixed(3)}% ${end.toFixed(3)}%`
+    start = end
+    return stop
+  })
+  return `conic-gradient(${stops.join(', ')})`
 }
 
 function ActivityView({ report }) {
@@ -107,6 +120,12 @@ function ComparisonView({ report, view, year, onYearChange, month, onMonthChange
   const people = repo ? contributorComparison(repo, month, metric, comparisonStart, bounds.end) : null
   const visiblePeople = people?.ranked.filter(row => row.current[metric] > 0) ?? []
   const unlinked = people?.unlinked[metric] ?? 0
+  const shares = people ? contributorShares(people, metric) : null
+  const shareSegments = shares?.segments.map((segment, index) => ({
+    ...segment,
+    color: segment.kind === 'other' ? '#71859a' :
+      segment.kind === 'unlinked' ? '#acb8c6' : contributorColors[index],
+  })) ?? []
   const repoPeak = Math.max(1, ...repoRows.map(row => row.current.total))
   const personPeak = Math.max(1, ...visiblePeople.map(row => row.current[metric]))
   const trendMonths = year === ALL_PERIOD ? months : yearMonths
@@ -188,6 +207,20 @@ function ComparisonView({ report, view, year, onYearChange, month, onMonthChange
             {metrics.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
         </div>
+        {shares.total > 0 && <figure className="contributor-share">
+          <div className="contributor-pie" style={{ background: pieBackground(shareSegments, shares.total) }}
+            role="img" aria-label={`${periodLabel(year, month)} ${repo.name} ${metricLabel} 기여 비중`}>
+            <div className="contributor-pie-center"><strong>{shares.total.toLocaleString()}건</strong><span>{metricLabel}</span></div>
+          </div>
+          <figcaption><h3>기여 비중</h3><ul>
+            {shareSegments.map(segment => <li key={segment.key}>
+              <span className="contributor-swatch" style={{ background: segment.color }} aria-hidden="true" />
+              <span className="contributor-share-name">{segment.label}</span>
+              <strong>{(segment.value / shares.total * 100).toLocaleString('ko-KR', { maximumFractionDigits: 1 })}%</strong>
+              <span>{segment.value.toLocaleString()}건</span>
+            </li>)}
+          </ul></figcaption>
+        </figure>}
         {visiblePeople.length ? <ol className="contributor-list">
           {visiblePeople.map((row, index) =>
             <li key={row.login}>

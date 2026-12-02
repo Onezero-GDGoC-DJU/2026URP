@@ -52,6 +52,18 @@
 .comparison-track { display: block; height: .85rem; overflow: hidden; border-radius: 99px; background: #e8eff6; }
 .comparison-track i { display: block; min-height: 100%; border-radius: inherit; background: #205397; }
 .contributor-list .comparison-track i { background: #148073; }
+.contributor-share { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr); align-items: center; gap: clamp(1rem, 3vw, 2rem); margin: 1.25rem 0; padding: 1rem; border: 1px solid #e1e9f1; border-radius: 12px; background: #f8fafc; }
+.contributor-pie { position: relative; display: grid; place-items: center; width: min(100%, 14rem); aspect-ratio: 1; margin: auto; border-radius: 50%; }
+.contributor-pie::before { position: absolute; inset: 22%; border-radius: 50%; background: white; content: ''; }
+.contributor-pie-center { position: relative; display: grid; gap: .1rem; text-align: center; font-variant-numeric: tabular-nums; }
+.contributor-pie-center strong { font-size: 1.4rem; }
+.contributor-pie-center span { color: #52657a; font-size: .85rem; }
+.contributor-share figcaption h3 { margin: 0 0 .8rem; font-size: 1.1rem; }
+.contributor-share figcaption ul { display: grid; gap: .55rem; margin: 0; padding: 0; list-style: none; }
+.contributor-share figcaption li { display: grid; grid-template-columns: .85rem minmax(0, 1fr) auto auto; align-items: center; gap: .65rem; font-variant-numeric: tabular-nums; }
+.contributor-swatch { width: .85rem; height: .85rem; border-radius: 3px; }
+.contributor-share-name { overflow-wrap: anywhere; }
+.contributor-share figcaption li > :last-child { color: #52657a; white-space: nowrap; }
 .comparison-repo-list strong, .contributor-list strong, .comparison-trend-row strong { text-align: right; white-space: nowrap; }
 .comparison-repo-list button > :last-child, .contributor-list li > :last-child, .comparison-trend-row > :last-child { text-align: right; color: #52657a; white-space: nowrap; }
 .comparison-repo-list .delta-up, .contributor-list .delta-up, .comparison-trend-row .delta-up { color: #087b67 !important; }
@@ -65,6 +77,8 @@
 @media (max-width: 760px) {
   .comparison-controls { grid-template-columns: 1fr; }
   .comparison-controls.repository-only { grid-template-columns: 1fr; }
+  .contributor-share { grid-template-columns: 1fr; }
+  .contributor-pie { width: min(100%, 12rem); }
   .comparison-summary { text-align: left; }
   .comparison-repo-list button, .contributor-list li, .comparison-trend-row {
     grid-template-columns: minmax(0, 1fr) auto;
