@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { monthlyCsv, parseReport, seriesFor } from '../src/monthly.js'
+import {
+  contributorComparison, defaultComparisonMonth, monthlyCsv, parseReport,
+  previousMonth, reportMonths, repositoryComparison, seriesFor,
+} from '../src/monthly.js'
 
 const month = (month, login, commits) => ({ month, login, commits, prs: 0, issues: 0, reviews: 0 })
 const repos = [
@@ -42,4 +45,41 @@ test('rejects invalid months or counts before displaying a report', () => {
   for (const invalid of [month('2026-13', 'dev', 1), month('2026-02', null, -1)]) {
     assert.throws(() => read([{ ...repos[0], months: [invalid] }]))
   }
+})
+
+test('compares each repository with the previous month and keeps zero-activity repositories visible', () => {
+  const entries = [
+    { name: 'team/active', months: [
+      month('2026-10', 'alice', 2), month('2026-11', 'alice', 3),
+      { month: '2026-11', login: 'bob', commits: 0, prs: 1, issues: 0, reviews: 0 },
+    ] },
+    { name: 'team/quiet', months: [month('2026-10', 'carol', 4)] },
+  ]
+  assert.equal(previousMonth('2027-01'), '2026-12')
+  assert.deepEqual(reportMonths('2026-12'), ['2026-10', '2026-11', '2026-12'])
+  assert.equal(defaultComparisonMonth('2026-12'), '2026-11')
+  assert.equal(defaultComparisonMonth('2026-10'), '2026-10')
+  assert.deepEqual(repositoryComparison(entries, '2026-10').map(row => [row.name, row.current.total, row.delta]),
+    [['team/quiet', 4, null], ['team/active', 2, null]])
+  assert.deepEqual(repositoryComparison(entries, '2026-11').map(row => [row.name, row.current.total, row.delta]),
+    [['team/active', 4, 2], ['team/quiet', 0, -4]])
+})
+
+test('ranks connected GitHub accounts by chosen activity and separates unlinked commits', () => {
+  const repo = { months: [
+    month('2026-10', 'Alice', 2),
+    month('2026-11', 'alice', 3),
+    { month: '2026-11', login: 'ALICE', commits: 1, prs: 1, issues: 0, reviews: 0 },
+    { month: '2026-11', login: 'bob', commits: 1, prs: 0, issues: 0, reviews: 0 },
+    { month: '2026-11', login: 'carl', commits: 0, prs: 2, issues: 0, reviews: 0 },
+    month('2026-11', null, 5),
+  ] }
+  const total = contributorComparison(repo, '2026-11')
+  assert.deepEqual(total.ranked.map(row => [row.login, row.current.total]),
+    [['alice', 5], ['carl', 2], ['bob', 1]])
+  assert.equal(total.ranked[0].previous.commits, 2)
+  assert.equal(total.unlinked.commits, 5)
+  const prs = contributorComparison(repo, '2026-11', 'prs')
+  assert.deepEqual(prs.ranked.map(row => row.login), ['carl', 'alice', 'bob'])
+  assert.throws(() => contributorComparison(repo, '2026-11', 'score'))
 })

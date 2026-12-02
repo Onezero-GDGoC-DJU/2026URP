@@ -1,11 +1,28 @@
-import { useEffect, useState } from 'react'
-import { ACTIVITY_START_MONTH, metrics, monthlyCsv, parseReport, seriesFor } from './monthly'
+import { useEffect, useId, useState } from 'react'
+import {
+  ACTIVITY_START_MONTH, contributorComparison, defaultComparisonMonth, metrics,
+  monthlyCsv, parseReport, reportMonths, repositoryComparison, seriesFor,
+} from './monthly'
 import './MonthlyActivity.css'
+
+function throughMonth(report) {
+  return new Date(Date.parse(report.generated_at) + 9 * 3600_000).toISOString().slice(0, 7)
+}
+
+function monthLabel(month) {
+  return `${month.slice(0, 4)}년 ${Number(month.slice(5))}월`
+}
+
+function deltaLabel(delta) {
+  if (delta === null) return '비교 기준 없음'
+  if (delta === 0) return '변화 없음'
+  return `${delta > 0 ? '+' : ''}${delta.toLocaleString()}건`
+}
 
 function ActivityView({ report }) {
   const [repoName, setRepoName] = useState('')
   const [actor, setActor] = useState('*')
-  const through = new Date(Date.parse(report.generated_at) + 9 * 3600_000).toISOString().slice(0, 7)
+  const through = throughMonth(report)
   const latestYear = through >= ACTIVITY_START_MONTH ? through.slice(0, 4) : ACTIVITY_START_MONTH.slice(0, 4)
   const [year, setYear] = useState(latestYear)
   const repos = repoName ? report.repositories.filter(r => r.name === repoName) : report.repositories
@@ -74,9 +91,122 @@ function ActivityView({ report }) {
   </>
 }
 
+function ComparisonView({ report }) {
+  const through = throughMonth(report)
+  const months = reportMonths(through)
+  const [month, setMonth] = useState(() => defaultComparisonMonth(through))
+  const [repoName, setRepoName] = useState(() =>
+    repositoryComparison(report.repositories, defaultComparisonMonth(through))[0]?.name ?? '')
+  const [metric, setMetric] = useState('total')
+  const repoRows = repositoryComparison(report.repositories, month)
+  const repo = report.repositories.find(item => item.name === repoName)
+  const people = repo ? contributorComparison(repo, month, metric) : null
+  const visiblePeople = people?.ranked.filter(row => row.current[metric] > 0) ?? []
+  const unlinked = people?.unlinked[metric] ?? 0
+  const repoPeak = Math.max(1, ...repoRows.map(row => row.current.total))
+  const personPeak = Math.max(1, ...visiblePeople.map(row => row.current[metric]))
+  const trend = repo ? months.map(item =>
+    ({ month: item, ...repositoryComparison([repo], item)[0] })) : []
+  const trendPeak = Math.max(1, ...trend.map(row => row.current.total))
+  const total = repoRows.reduce((sum, row) => sum + row.current.total, 0)
+  const totalDelta = repoRows[0]?.delta == null ? null :
+    repoRows.reduce((sum, row) => sum + row.delta, 0)
+  const metricLabel = metric === 'total' ? '전체 활동' : metrics.find(([key]) => key === metric)?.[1]
+
+  return <>
+    <div className="comparison-controls">
+      <label>비교 월<select value={month} onChange={event => setMonth(event.target.value)}>
+        {[...months].reverse().map(item =>
+          <option key={item} value={item}>{monthLabel(item)}{item === through ? ' · 진행 중' : ''}</option>)}
+      </select></label>
+      <label>기여를 볼 저장소<select value={repoName} onChange={event => setRepoName(event.target.value)}>
+        {report.repositories.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
+      </select></label>
+    </div>
+    {month === through && <p className="comparison-note" role="note">
+      이번 달은 집계 중입니다. 지난달 전체와 비교한 증감은 월말에 달라질 수 있습니다.
+    </p>}
+    <section className="comparison-panel" aria-labelledby="repo-compare-title">
+      <div className="comparison-heading">
+        <div><h2 id="repo-compare-title">{monthLabel(month)} 저장소별 변화</h2>
+          <p>팀 연결 정보가 없어 저장소를 비교 단위로 표시합니다. 같은 팀의 여러 저장소는 합산하지 않습니다.</p></div>
+        <div className="comparison-summary"><strong>{total.toLocaleString()}건</strong>
+          <span>전월 대비 {deltaLabel(totalDelta)}</span></div>
+      </div>
+      <ol className="comparison-repo-list">{repoRows.map(row =>
+        <li key={row.name}>
+          <button type="button" className={row.name === repoName ? 'selected' : ''}
+            aria-pressed={row.name === repoName} onClick={() => setRepoName(row.name)}>
+            <span className="comparison-name">{row.name}</span>
+            <span className="comparison-track" aria-hidden="true">
+              <i style={{ width: `${row.current.total / repoPeak * 100}%` }} /></span>
+            <strong>{row.current.total.toLocaleString()}건</strong>
+            <span className={row.delta > 0 ? 'delta-up' : row.delta < 0 ? 'delta-down' : ''}>
+              {deltaLabel(row.delta)}</span>
+          </button>
+        </li>)}</ol>
+      {!repoRows.length && <p role="status">비교할 저장소가 없습니다.</p>}
+    </section>
+    {repo && <>
+      <section className="comparison-panel" aria-labelledby="repo-trend-title">
+        <div className="comparison-heading"><div>
+          <h2 id="repo-trend-title">{repo.name} 월별 추이</h2>
+          <p>2026년 10월부터의 활동 건수와 전월 차이입니다.</p>
+        </div></div>
+        <div className="comparison-trend">{trend.map(row =>
+          <div className="comparison-trend-row" key={row.month}>
+            <span>{monthLabel(row.month)}</span>
+            <span className="comparison-track" aria-hidden="true">
+              <i style={{ width: `${row.current.total / trendPeak * 100}%` }} /></span>
+            <strong>{row.current.total.toLocaleString()}건</strong>
+            <span className={row.delta > 0 ? 'delta-up' : row.delta < 0 ? 'delta-down' : ''}>
+              {deltaLabel(row.delta)}</span>
+          </div>)}</div>
+      </section>
+      <section className="comparison-panel" aria-labelledby="contributors-title">
+        <div className="comparison-heading">
+          <div><h2 id="contributors-title">{repo.name} 기여자 비교</h2>
+            <p>{monthLabel(month)} GitHub 계정별 기록입니다.</p></div>
+          <label>비교 지표<select value={metric} onChange={event => setMetric(event.target.value)}>
+            <option value="total">전체 활동</option>
+            {metrics.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select></label>
+        </div>
+        {visiblePeople.length ? <ol className="contributor-list">
+          {visiblePeople.map((row, index) =>
+            <li key={row.login}>
+              <span className="contributor-login">{index + 1}위 · {row.login}</span>
+              <span className="comparison-track" aria-hidden="true">
+                <i style={{ width: `${row.current[metric] / personPeak * 100}%` }} /></span>
+              <strong>{row.current[metric].toLocaleString()}건</strong>
+              <span className={row.previous && row.current[metric] > row.previous[metric] ? 'delta-up' :
+                row.previous && row.current[metric] < row.previous[metric] ? 'delta-down' : ''}>
+                {deltaLabel(row.previous ? row.current[metric] - row.previous[metric] : null)}</span>
+            </li>)}
+        </ol> : <p role="status">선택한 월과 지표에 기록된 기여자가 없습니다.</p>}
+        {unlinked > 0 && <p className="comparison-note">
+          GitHub 계정이 연결되지 않은 {metricLabel} {unlinked.toLocaleString()}건은 개인 순위에서 제외했습니다.
+        </p>}
+        {repo.truncated && <p className="comparison-note">수집 상한에 도달해 일부 이전 기록이 빠질 수 있습니다.</p>}
+        <p className="comparison-caveat">건수는 작업의 규모나 품질을 평가한 점수가 아닙니다. 전체 활동은 커밋·PR·이슈·리뷰 건수를 더한 값입니다.</p>
+        <details><summary>기여자별 건수 표 보기</summary><div className="monthly-table"><table>
+          <caption>{monthLabel(month)} {repo.name} 기여자별 건수</caption>
+          <thead><tr><th>계정</th>{metrics.map(([, label]) => <th key={label}>{label}</th>)}<th>합계</th></tr></thead>
+          <tbody>{[...people.ranked, ...(people.unlinked.total ? [{ login: null, current: people.unlinked }] : [])]
+            .map(row => <tr key={row.login ?? 'unlinked'}><th scope="row">{row.login ?? 'GitHub 계정 미연결'}</th>
+              {metrics.map(([key]) => <td key={key}>{row.current[key].toLocaleString()}</td>)}
+              <td>{row.current.total.toLocaleString()}</td></tr>)}</tbody>
+        </table></div></details>
+      </section>
+    </>}
+  </>
+}
+
 export default function MonthlyActivity({ initialReport = null }) {
   const [report, setReport] = useState(initialReport)
   const [error, setError] = useState('')
+  const [tab, setTab] = useState('monthly')
+  const tabId = useId()
   useEffect(() => {
     if (initialReport) return
     const controller = new AbortController()
@@ -99,6 +229,26 @@ export default function MonthlyActivity({ initialReport = null }) {
     </div>}
     {error && <p role="alert">{error}</p>}
     {!report && !error && <p role="status">월별 활동을 불러오는 중입니다.</p>}
-    {report && <ActivityView report={report} />}
+    {report && <>
+      <div className="monthly-tabs" role="tablist" aria-label="활동 분석 화면" onKeyDown={event => {
+        const next = event.key === 'ArrowRight' ? 'compare' :
+          event.key === 'ArrowLeft' ? 'monthly' : null
+        if (!next) return
+        event.preventDefault()
+        setTab(next)
+        document.getElementById(`${tabId}-${next}-tab`)?.focus()
+      }}>
+        <button type="button" role="tab" id={`${tabId}-monthly-tab`}
+          aria-controls={`${tabId}-monthly-panel`} aria-selected={tab === 'monthly'}
+          tabIndex={tab === 'monthly' ? 0 : -1} onClick={() => setTab('monthly')}>월별 활동</button>
+        <button type="button" role="tab" id={`${tabId}-compare-tab`}
+          aria-controls={`${tabId}-compare-panel`} aria-selected={tab === 'compare'}
+          tabIndex={tab === 'compare' ? 0 : -1} onClick={() => setTab('compare')}>저장소·기여 비교</button>
+      </div>
+      <div role="tabpanel" id={`${tabId}-monthly-panel`} aria-labelledby={`${tabId}-monthly-tab`}
+        hidden={tab !== 'monthly'}><ActivityView report={report} /></div>
+      <div role="tabpanel" id={`${tabId}-compare-panel`} aria-labelledby={`${tabId}-compare-tab`}
+        hidden={tab !== 'compare'}><ComparisonView report={report} /></div>
+    </>}
   </section>
 }
