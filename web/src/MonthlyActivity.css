@@ -1,0 +1,92 @@
+.monthly-page { max-width: 1120px; margin: 0 auto; color: #213853; }
+.monthly-page h1 { margin-bottom: .4rem; }
+.monthly-page > p { line-height: 1.6; }
+.monthly-file, .monthly-filters, .monthly-chart { background: white; border: 1px solid #d9e4ee; border-radius: 14px; padding: clamp(1rem, 3vw, 1.6rem); margin-top: 1rem; }
+.monthly-file, .monthly-chart header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; }
+.monthly-file label, .monthly-filters label { display: grid; gap: .45rem; font-weight: 650; min-width: 0; }
+.monthly-file input { max-width: 100%; }
+.monthly-file span, .monthly-legend { color: #52657a; font-size: .9rem; }
+.monthly-filters { display: grid; grid-template-columns: 2fr 1.3fr .7fr; gap: 1rem; }
+.monthly-filters select { width: 100%; padding: .6rem; background: white; color: inherit; border: 1px solid #a9bacb; border-radius: 6px; }
+.monthly-chart h2 { margin: 0; }
+.monthly-chart header strong { font-size: 1.25rem; }
+.monthly-legend { display: flex; gap: 1rem; flex-wrap: wrap; list-style: none; padding: 0; }
+.monthly-legend i { display: inline-block; width: .7rem; height: .7rem; margin-right: .4rem; border-radius: 2px; }
+.monthly-page .mark-commits { background: #205397; }
+.monthly-page .mark-prs { background: #148073; }
+.monthly-page .mark-issues { background: #c77d24; }
+.monthly-page .mark-reviews { background: #815ba5; }
+.monthly-bars { display: grid; gap: .55rem; margin: 1.25rem 0; font-variant-numeric: tabular-nums; }
+.monthly-bar-row { display: grid; grid-template-columns: 2.4rem minmax(0,1fr) 4.5rem; align-items: center; gap: .7rem; }
+.monthly-bar-row b { text-align: right; }
+.monthly-track { display: flex; overflow: hidden; border-radius: 3px; height: 1.05rem; background: #eff3f7; }
+.monthly-chart summary { cursor: pointer; color: #254f81; }
+.monthly-csv { margin-bottom: 1rem; }
+.monthly-table { overflow-x: auto; }
+.monthly-table table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+.monthly-table caption { text-align: left; margin-bottom: .5rem; }
+.monthly-table td, .monthly-table th { padding: .5rem; text-align: right; border-bottom: 1px solid #e0e9f1; white-space: nowrap; }
+.monthly-table th:first-child { text-align: left; }
+.monthly-tabs { display: flex; gap: .5rem; margin-top: 1.25rem; overflow-x: auto; border-bottom: 1px solid #cbd9e6; }
+.monthly-tabs button { flex: 0 0 auto; min-height: 3rem; padding: .65rem 1.1rem; border: 0; border-bottom: 3px solid transparent; background: transparent; color: #52657a; font: inherit; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.monthly-tabs button[aria-selected="true"] { border-bottom-color: #205397; color: #173d70; }
+.monthly-tabs button:focus-visible, .comparison-repo-list button:focus-visible { outline: 3px solid #a6c8f0; outline-offset: 2px; }
+.monthly-page [role="tabpanel"][hidden] { display: none; }
+.comparison-controls, .comparison-panel { margin-top: 1rem; padding: clamp(1rem, 3vw, 1.6rem); border: 1px solid #d9e4ee; border-radius: 14px; background: #fff; }
+.comparison-controls { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 12rem) minmax(0, 1fr); gap: 1rem; }
+.comparison-controls.repository-only { grid-template-columns: repeat(2, minmax(0, 12rem)); }
+.comparison-controls label, .comparison-heading label { display: grid; gap: .45rem; min-width: 0; font-weight: 700; font-size: .95rem; }
+.comparison-controls select, .comparison-heading select { width: 100%; min-height: 2.75rem; padding: .55rem 2rem .55rem .7rem; border: 1px solid #a9bacb; border-radius: 7px; background: #fff; color: #213853; font: inherit; }
+.comparison-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+.comparison-heading h2 { margin: 0; font-size: 1.35rem; }
+.comparison-heading p { margin: .4rem 0 0; line-height: 1.5; color: #52657a; }
+.comparison-heading label { min-width: 10rem; }
+.comparison-summary { display: grid; gap: .25rem; text-align: right; font-variant-numeric: tabular-nums; }
+.comparison-summary strong { font-size: 1.4rem; }
+.comparison-summary span { color: #52657a; }
+.comparison-repo-list, .contributor-list { margin: 1.25rem 0 0; padding: 0; list-style: none; display: grid; gap: .55rem; }
+.comparison-repo-list button, .contributor-list li, .comparison-trend-row { width: 100%; display: grid; grid-template-columns: minmax(10rem, 1.7fr) minmax(4rem, 2fr) 5.5rem 8rem; align-items: center; gap: .8rem; min-height: 3.1rem; font-variant-numeric: tabular-nums; }
+.comparison-repo-list button { padding: .55rem .7rem; border: 1px solid transparent; border-radius: 8px; background: #f5f8fb; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.comparison-repo-list button:hover, .comparison-repo-list button.selected { border-color: #8db4df; background: #ebf4ff; }
+.comparison-name, .contributor-login { overflow-wrap: anywhere; font-weight: 650; }
+.comparison-track { display: block; height: .85rem; overflow: hidden; border-radius: 99px; background: #e8eff6; }
+.comparison-track i { display: block; min-height: 100%; border-radius: inherit; background: #205397; }
+.contributor-list .comparison-track i { background: #148073; }
+.contributor-share { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr); align-items: center; gap: clamp(1rem, 3vw, 2rem); margin: 1.25rem 0; padding: 1rem; border: 1px solid #e1e9f1; border-radius: 12px; background: #f8fafc; }
+.contributor-pie { position: relative; display: grid; place-items: center; width: min(100%, 14rem); aspect-ratio: 1; margin: auto; border-radius: 50%; }
+.contributor-pie::before { position: absolute; inset: 22%; border-radius: 50%; background: white; content: ''; }
+.contributor-pie-center { position: relative; display: grid; gap: .1rem; text-align: center; font-variant-numeric: tabular-nums; }
+.contributor-pie-center strong { font-size: 1.4rem; }
+.contributor-pie-center span { color: #52657a; font-size: .85rem; }
+.contributor-share figcaption h3 { margin: 0 0 .8rem; font-size: 1.1rem; }
+.contributor-share figcaption ul { display: grid; gap: .55rem; margin: 0; padding: 0; list-style: none; }
+.contributor-share figcaption li { display: grid; grid-template-columns: .85rem minmax(0, 1fr) auto auto; align-items: center; gap: .65rem; font-variant-numeric: tabular-nums; }
+.contributor-swatch { width: .85rem; height: .85rem; border-radius: 3px; }
+.contributor-share-name { overflow-wrap: anywhere; }
+.contributor-share figcaption li > :last-child { color: #52657a; white-space: nowrap; }
+.comparison-repo-list strong, .contributor-list strong, .comparison-trend-row strong { text-align: right; white-space: nowrap; }
+.comparison-repo-list button > :last-child, .contributor-list li > :last-child, .comparison-trend-row > :last-child { text-align: right; color: #52657a; white-space: nowrap; }
+.comparison-repo-list .delta-up, .contributor-list .delta-up, .comparison-trend-row .delta-up { color: #087b67 !important; }
+.comparison-repo-list .delta-down, .contributor-list .delta-down, .comparison-trend-row .delta-down { color: #a44b35 !important; }
+.comparison-trend { display: grid; gap: .3rem; margin-top: 1rem; }
+.comparison-trend-row { padding: .5rem .7rem; border-bottom: 1px solid #edf1f5; }
+.comparison-note { margin: .9rem 0 0; padding: .7rem .85rem; border-radius: 8px; background: #f0f6fc; color: #355474; line-height: 1.5; }
+.comparison-caveat { margin: 1.25rem 0 1rem; color: #52657a; line-height: 1.5; }
+.comparison-panel summary { color: #254f81; cursor: pointer; }
+@media (max-width: 650px) { .monthly-filters { grid-template-columns: 1fr; } }
+@media (max-width: 760px) {
+  .comparison-controls { grid-template-columns: 1fr; }
+  .comparison-controls.repository-only { grid-template-columns: 1fr; }
+  .contributor-share { grid-template-columns: 1fr; }
+  .contributor-pie { width: min(100%, 12rem); }
+  .comparison-summary { text-align: left; }
+  .comparison-repo-list button, .contributor-list li, .comparison-trend-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "name count" "track delta";
+    gap: .45rem .7rem;
+  }
+  .comparison-repo-list button > :nth-child(1), .contributor-list li > :nth-child(1), .comparison-trend-row > :nth-child(1) { grid-area: name; }
+  .comparison-repo-list button > :nth-child(2), .contributor-list li > :nth-child(2), .comparison-trend-row > :nth-child(2) { grid-area: track; }
+  .comparison-repo-list button > :nth-child(3), .contributor-list li > :nth-child(3), .comparison-trend-row > :nth-child(3) { grid-area: count; }
+  .comparison-repo-list button > :nth-child(4), .contributor-list li > :nth-child(4), .comparison-trend-row > :nth-child(4) { grid-area: delta; }
+}

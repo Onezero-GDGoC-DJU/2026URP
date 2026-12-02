@@ -1,0 +1,74 @@
+name: activity-collect
+
+on:
+  schedule:
+    - cron: '23 21 * * *' # 06:23 Asia/Seoul
+  workflow_dispatch:
+  push:
+    branches: [web/club-registrations]
+    paths:
+      - .github/workflows/activity-collect.yml
+      - tools/actions_collect.py
+      - web/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: activity-collect
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: urp-ci-test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r backend/worker/requirements.txt pytest==9.0.2
+      - run: python -m pytest -q tools/tests/test_actions_collect.py backend/worker/tests/test_github.py
+        env:
+          ACTIONS_TEST_DB_DSN: postgresql://postgres:urp-ci-test@localhost:5432/postgres
+  collect:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: pip install -r backend/worker/requirements.txt
+      - name: Collect GitHub activity and export database totals
+        env:
+          GITHUB_APP_ID: '5589170'
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.URP_GITHUB_APP_PRIVATE_KEY }}
+          DATABASE_URL: ${{ secrets.URP_DATABASE_URL }}
+        run: python -m tools.actions_collect
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - name: Build offline dashboard
+        working-directory: web
+        run: node scripts/monthly-html.mjs ../report/monthly.json ../report/monthly.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monthly-activity
+          path: report/
+          if-no-files-found: error
+          retention-days: 30
