@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import {
-  ACTIVITY_START_MONTH, ALL_PERIOD, contributorComparison, defaultComparisonMonth, metrics,
+  ACTIVITY_START_MONTH, ALL_PERIOD, comparisonBounds, contributorComparison, metrics,
   monthlyCsv, parseReport, reportMonths, repositoryComparison, seriesFor,
 } from './monthly'
 import './MonthlyActivity.css'
@@ -13,8 +13,9 @@ function monthLabel(month) {
   return `${month.slice(0, 4)}년 ${Number(month.slice(5))}월`
 }
 
-function periodLabel(month) {
-  return month === ALL_PERIOD ? '전체 기간' : monthLabel(month)
+function periodLabel(year, month) {
+  if (month !== ALL_PERIOD) return monthLabel(month)
+  return year === ALL_PERIOD ? '전체 기간' : `${year}년`
 }
 
 function deltaLabel(delta) {
@@ -95,17 +96,21 @@ function ActivityView({ report }) {
   </>
 }
 
-function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoChange, metric, onMetricChange }) {
+function ComparisonView({ report, view, year, onYearChange, month, onMonthChange, repoName, onRepoChange, metric, onMetricChange }) {
   const through = throughMonth(report)
   const months = reportMonths(through)
-  const repoRows = repositoryComparison(report.repositories, month, ACTIVITY_START_MONTH, through)
+  const yearMonths = year === ALL_PERIOD ? [] : months.filter(item => item.startsWith(year))
+  const bounds = comparisonBounds(year, through)
+  const comparisonStart = month === ALL_PERIOD ? bounds.start : ACTIVITY_START_MONTH
+  const repoRows = repositoryComparison(report.repositories, month, comparisonStart, bounds.end)
   const repo = report.repositories.find(item => item.name === repoName)
-  const people = repo ? contributorComparison(repo, month, metric, ACTIVITY_START_MONTH, through) : null
+  const people = repo ? contributorComparison(repo, month, metric, comparisonStart, bounds.end) : null
   const visiblePeople = people?.ranked.filter(row => row.current[metric] > 0) ?? []
   const unlinked = people?.unlinked[metric] ?? 0
   const repoPeak = Math.max(1, ...repoRows.map(row => row.current.total))
   const personPeak = Math.max(1, ...visiblePeople.map(row => row.current[metric]))
-  const trend = repo ? months.map(item =>
+  const trendMonths = year === ALL_PERIOD ? months : yearMonths
+  const trend = repo ? trendMonths.map(item =>
     ({ month: item, ...repositoryComparison([repo], item)[0] })) : []
   const trendPeak = Math.max(1, ...trend.map(row => row.current.total))
   const total = repoRows.reduce((sum, row) => sum + row.current.total, 0)
@@ -115,10 +120,15 @@ function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoCh
 
   return <>
     <div className={`comparison-controls${view === 'repositories' ? ' repository-only' : ''}`}>
-      <label>비교 기간<select value={month} onChange={event => onMonthChange(event.target.value)}>
-        <option value={ALL_PERIOD}>전체 기간 ({monthLabel(ACTIVITY_START_MONTH)}~{monthLabel(through)})</option>
-        {[...months].reverse().map(item =>
-          <option key={item} value={item}>{monthLabel(item)}{item === through ? ' · 진행 중' : ''}</option>)}
+      <label>연도<select value={year} onChange={event => onYearChange(event.target.value)}>
+        {[...new Set(months.map(item => item.slice(0, 4)))].reverse().map(item =>
+          <option key={item} value={item}>{item}년</option>)}
+        <option value={ALL_PERIOD}>전체 연도</option>
+      </select></label>
+      <label>월<select value={month} onChange={event => onMonthChange(event.target.value)} disabled={year === ALL_PERIOD}>
+        <option value={ALL_PERIOD}>전체</option>
+        {[...yearMonths].reverse().map(item =>
+          <option key={item} value={item}>{Number(item.slice(5))}월{item === through ? ' · 진행 중' : ''}</option>)}
       </select></label>
       {view === 'contributors' && <label>기여를 볼 저장소<select value={repoName} onChange={event => onRepoChange(event.target.value)}>
         {report.repositories.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
@@ -127,15 +137,15 @@ function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoCh
     {month === through && <p className="comparison-note" role="note">
       이번 달은 집계 중입니다. 지난달 전체와 비교한 증감은 월말에 달라질 수 있습니다.
     </p>}
-    {month === ALL_PERIOD && <p className="comparison-note" role="note">
-      전체 기간에는 집계 중인 이번 달도 포함됩니다. 누적 건수는 갱신될 수 있습니다.
+    {month === ALL_PERIOD && bounds.end === through && <p className="comparison-note" role="note">
+      선택한 기간에는 집계 중인 이번 달도 포함됩니다. 누적 건수는 갱신될 수 있습니다.
     </p>}
     {view === 'repositories' && <section className="comparison-panel" aria-labelledby="repo-compare-title">
       <div className="comparison-heading">
-        <div><h2 id="repo-compare-title">{periodLabel(month)} 저장소별 {month === ALL_PERIOD ? '활동' : '변화'}</h2>
+        <div><h2 id="repo-compare-title">{periodLabel(year, month)} 저장소별 {month === ALL_PERIOD ? '활동' : '변화'}</h2>
           <p>팀 연결 정보가 없어 저장소를 비교 단위로 표시합니다. 같은 팀의 여러 저장소는 합산하지 않습니다. 저장소를 누르면 아래에서 월별 추이를 볼 수 있습니다.</p></div>
         <div className="comparison-summary"><strong>{total.toLocaleString()}건</strong>
-          <span>{month === ALL_PERIOD ? `${monthLabel(ACTIVITY_START_MONTH)}부터의 누적 활동` : `전월 대비 ${deltaLabel(totalDelta)}`}</span></div>
+          <span>{month === ALL_PERIOD ? `${periodLabel(year, month)} 누적 활동` : `전월 대비 ${deltaLabel(totalDelta)}`}</span></div>
       </div>
       <ol className="comparison-repo-list">{repoRows.map(row =>
         <li key={row.name}>
@@ -155,7 +165,7 @@ function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoCh
       <section className="comparison-panel" aria-labelledby="repo-trend-title">
         <div className="comparison-heading"><div>
           <h2 id="repo-trend-title">{repo.name} 월별 추이</h2>
-          <p>2026년 10월부터의 활동 건수와 전월 차이입니다.</p>
+          <p>{year === ALL_PERIOD ? '2026년 10월부터' : `${year}년`}의 활동 건수와 전월 차이입니다.</p>
         </div></div>
         <div className="comparison-trend">{trend.map(row =>
           <div className="comparison-trend-row" key={row.month}>
@@ -172,7 +182,7 @@ function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoCh
       <section className="comparison-panel" aria-labelledby="contributors-title">
         <div className="comparison-heading">
           <div><h2 id="contributors-title">{repo.name} 기여자 비교</h2>
-            <p>{periodLabel(month)} GitHub 계정별 기록입니다.</p></div>
+            <p>{periodLabel(year, month)} GitHub 계정별 기록입니다.</p></div>
           <label>비교 지표<select value={metric} onChange={event => onMetricChange(event.target.value)}>
             <option value="total">전체 활동</option>
             {metrics.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
@@ -196,7 +206,7 @@ function ComparisonView({ report, view, month, onMonthChange, repoName, onRepoCh
         {repo.truncated && <p className="comparison-note">수집 상한에 도달해 일부 이전 기록이 빠질 수 있습니다.</p>}
         <p className="comparison-caveat">건수는 작업의 규모나 품질을 평가한 점수가 아닙니다. 전체 활동은 커밋·PR·이슈·리뷰 건수를 더한 값입니다.</p>
         <details><summary>기여자별 건수 표 보기</summary><div className="monthly-table"><table>
-          <caption>{periodLabel(month)} {repo.name} 기여자별 건수</caption>
+          <caption>{periodLabel(year, month)} {repo.name} 기여자별 건수</caption>
           <thead><tr><th>계정</th>{metrics.map(([, label]) => <th key={label}>{label}</th>)}<th>합계</th></tr></thead>
           <tbody>{[...people.ranked, ...(people.unlinked.total ? [{ login: null, current: people.unlinked }] : [])]
             .map(row => <tr key={row.login ?? 'unlinked'}><th scope="row">{row.login ?? 'GitHub 계정 미연결'}</th>
@@ -211,14 +221,21 @@ export default function MonthlyActivity({ initialReport = null }) {
   const [report, setReport] = useState(initialReport)
   const [error, setError] = useState('')
   const [tab, setTab] = useState('monthly')
-  const [comparisonMonth, setComparisonMonth] = useState(null)
+  const [comparisonYear, setComparisonYear] = useState(null)
+  const [comparisonMonth, setComparisonMonth] = useState(ALL_PERIOD)
   const [selectedRepoName, setSelectedRepoName] = useState(null)
   const [metric, setMetric] = useState('total')
   const tabId = useId()
-  const month = comparisonMonth ?? defaultComparisonMonth(report ? throughMonth(report) : ACTIVITY_START_MONTH)
+  const year = comparisonYear ?? (report ? throughMonth(report).slice(0, 4) : ACTIVITY_START_MONTH.slice(0, 4))
+  const month = year === ALL_PERIOD ? ALL_PERIOD : comparisonMonth
+  const bounds = comparisonBounds(year, report ? throughMonth(report) : ACTIVITY_START_MONTH)
   const repoName = selectedRepoName ??
-    (report ? repositoryComparison(report.repositories, month, ACTIVITY_START_MONTH, throughMonth(report))[0]?.name ?? '' : '')
+    (report ? repositoryComparison(report.repositories, month, bounds.start, bounds.end)[0]?.name ?? '' : '')
   const tabs = ['monthly', 'repositories', 'contributors']
+  function changeComparisonYear(nextYear) {
+    setComparisonYear(nextYear)
+    setComparisonMonth(ALL_PERIOD)
+  }
   useEffect(() => {
     if (initialReport) return
     const controller = new AbortController()
@@ -263,11 +280,13 @@ export default function MonthlyActivity({ initialReport = null }) {
       <div role="tabpanel" id={`${tabId}-monthly-panel`} aria-labelledby={`${tabId}-monthly-tab`}
         hidden={tab !== 'monthly'}><ActivityView report={report} /></div>
       <div role="tabpanel" id={`${tabId}-repositories-panel`} aria-labelledby={`${tabId}-repositories-tab`}
-        hidden={tab !== 'repositories'}><ComparisonView report={report} view="repositories" month={month}
+        hidden={tab !== 'repositories'}><ComparisonView report={report} view="repositories" year={year}
+          onYearChange={changeComparisonYear} month={month}
           onMonthChange={setComparisonMonth} repoName={repoName} onRepoChange={setSelectedRepoName}
           metric={metric} onMetricChange={setMetric} /></div>
       <div role="tabpanel" id={`${tabId}-contributors-panel`} aria-labelledby={`${tabId}-contributors-tab`}
-        hidden={tab !== 'contributors'}><ComparisonView report={report} view="contributors" month={month}
+        hidden={tab !== 'contributors'}><ComparisonView report={report} view="contributors" year={year}
+          onYearChange={changeComparisonYear} month={month}
           onMonthChange={setComparisonMonth} repoName={repoName} onRepoChange={setSelectedRepoName}
           metric={metric} onMetricChange={setMetric} /></div>
     </>}

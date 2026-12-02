@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  ALL_PERIOD, contributorComparison, defaultComparisonMonth, monthlyCsv, parseReport,
+  ALL_PERIOD, comparisonBounds, contributorComparison, defaultComparisonMonth, monthlyCsv, parseReport,
   previousMonth, reportMonths, repositoryComparison, seriesFor,
 } from '../src/monthly.js'
 
@@ -100,4 +100,23 @@ test('whole-period comparison sums October onward through the report month in bo
   assert.deepEqual(contributors.ranked.map(row => [row.login, row.current.total, row.previous]),
     [['alice', 5, null], ['bob', 1, null]])
   assert.equal(contributors.unlinked.total, 2)
+})
+
+test('year selection limits all-month totals while preserving the all-years view', () => {
+  const repo = { name: 'team/one', months: [
+    month('2026-09', 'alice', 20), month('2026-10', 'alice', 2),
+    month('2026-12', 'bob', 3), month('2027-01', 'alice', 4),
+    month('2027-03', 'bob', 8),
+  ] }
+  const year2026 = comparisonBounds('2026', '2027-02')
+  const year2027 = comparisonBounds('2027', '2027-02')
+  const allYears = comparisonBounds(ALL_PERIOD, '2027-02')
+  assert.deepEqual(year2026, { start: '2026-10', end: '2026-12' })
+  assert.deepEqual(year2027, { start: '2027-01', end: '2027-02' })
+  assert.deepEqual(allYears, { start: '2026-10', end: '2027-02' })
+  assert.equal(repositoryComparison([repo], ALL_PERIOD, year2026.start, year2026.end)[0].current.total, 5)
+  assert.equal(repositoryComparison([repo], ALL_PERIOD, year2027.start, year2027.end)[0].current.total, 4)
+  assert.equal(repositoryComparison([repo], ALL_PERIOD, allYears.start, allYears.end)[0].current.total, 9)
+  assert.deepEqual(contributorComparison(repo, ALL_PERIOD, 'total', year2026.start, year2026.end)
+    .ranked.map(row => [row.login, row.current.total]), [['bob', 3], ['alice', 2]])
 })

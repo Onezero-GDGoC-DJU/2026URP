@@ -76,6 +76,13 @@ export function defaultComparisonMonth(throughMonth, startMonth = ACTIVITY_START
   return prior >= startMonth ? prior : throughMonth
 }
 
+export function comparisonBounds(year, throughMonth, startMonth = ACTIVITY_START_MONTH) {
+  return {
+    start: year === ALL_PERIOD || `${year}-01` < startMonth ? startMonth : `${year}-01`,
+    end: year === ALL_PERIOD || `${year}-12` > throughMonth ? throughMonth : `${year}-12`,
+  }
+}
+
 function emptyCounts() {
   return { commits: 0, prs: 0, issues: 0, reviews: 0, total: 0 }
 }
